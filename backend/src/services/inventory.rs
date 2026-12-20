@@ -1,7 +1,9 @@
 use crate::error::{AppError, AppResult};
 use crate::models::domain::convert_unit_quantity;
+use crate::services::gowa::enqueue_notification_tx;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -106,6 +108,43 @@ pub async fn apply_movement_tx(
     .bind(actor_id)
     .execute(&mut **tx)
     .await?;
+
+    if let Some(ref w) = warning {
+        if quantity_delta < dec!(0) && new_qty <= min_stock {
+            let low_rec: Option<String> = sqlx::query_scalar(
+                "SELECT low_stock_recipient FROM whatsapp_device_configs WHERE outlet_id = $1 AND enabled = TRUE",
+            )
+            .bind(outlet_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten();
+            if let Some(phone) = low_rec {
+                let outlet_name: String = sqlx::query_scalar("SELECT name FROM outlets WHERE id = $1")
+                    .bind(outlet_id)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                let day = chrono::Utc::now().format("%Y%m%d");
+                let ev_id = format!("LOW_STOCK:{ingredient_id}:{day}");
+                let _ = enqueue_notification_tx(
+                    tx,
+                    outlet_id,
+                    &ev_id,
+                    "LOW_STOCK",
+                    &phone,
+                    json!({
+                        "outlet_name": outlet_name,
+                        "ingredient_name": ing_name,
+                        "balance": new_qty.to_string(),
+                        "unit": unit_code,
+                        "min_stock": min_stock.to_string(),
+                        "warning": w,
+                    }),
+                    5,
+                )
+                .await?;
+            }
+        }
+    }
 
     Ok((Some(new_qty), warning))
 }

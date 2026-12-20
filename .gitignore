@@ -1,5 +1,6 @@
 # Environment secrets
 .env
+.env.gowa
 .env.local
 .env.*.local
 

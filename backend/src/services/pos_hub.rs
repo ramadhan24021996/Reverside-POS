@@ -3,6 +3,7 @@ use crate::models::domain::can_transition_order;
 use crate::realtime::RealtimeHub;
 use crate::services::{
     audit::{write_audit, write_outbox},
+    gowa::enqueue_notification_tx,
     inventory::consume_recipes_for_order_tx,
     loyalty::earn_points_for_order_tx,
     pricing::{load_outlet_settings_tx, recalculate_order_totals_tx},
@@ -158,7 +159,38 @@ pub async fn submit_order_and_route_tx(
     }
 
     // Recalculate totals authoritatively
-    recalculate_order_totals_tx(tx, order_id).await?;
+    let totals = recalculate_order_totals_tx(tx, order_id).await?;
+
+    // Enqueue ORDER_CREATED notification (only if customer phone exists & gateway enabled)
+    let cust_phone: Option<String> = sqlx::query_scalar(
+        "SELECT c.phone FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    if let Some(ref phone) = cust_phone {
+        let outlet_name: String = sqlx::query_scalar("SELECT name FROM outlets WHERE id = $1")
+            .bind(outlet_id)
+            .fetch_one(&mut **tx)
+            .await?;
+        let event_id = format!("ORDER_CREATED:{order_id}");
+        let _ = enqueue_notification_tx(
+            tx,
+            outlet_id,
+            &event_id,
+            "ORDER_CREATED",
+            phone,
+            json!({
+                "outlet_name": outlet_name,
+                "order_id": order_id,
+                "order_number": order_number,
+                "total_amount": totals.total_amount.to_string(),
+            }),
+            5,
+        )
+        .await?;
+    }
 
     // Move order from DRAFT -> SUBMITTED (or keep active status if adding items)
     if current_status == "DRAFT" {
@@ -309,6 +341,42 @@ pub async fn sync_order_prep_status_tx(
         .bind(actor_id)
         .execute(&mut **tx)
         .await?;
+
+        // Enqueue ORDER_READY notification when all active items are ready
+        if next_status == "READY" {
+            let info = sqlx::query(
+                r#"
+                SELECT o.outlet_id, o.order_number, o.total_amount, c.phone, out.name AS outlet_name
+                FROM orders o
+                JOIN outlets out ON out.id = o.outlet_id
+                LEFT JOIN customers c ON c.id = o.customer_id
+                WHERE o.id = $1
+                "#,
+            )
+            .bind(order_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(r) = info {
+                if let Some(phone) = r.get::<Option<String>, _>("phone") {
+                    let event_id = format!("ORDER_READY:{order_id}");
+                    let _ = enqueue_notification_tx(
+                        tx,
+                        r.get("outlet_id"),
+                        &event_id,
+                        "ORDER_READY",
+                        &phone,
+                        json!({
+                            "outlet_name": r.get::<String, _>("outlet_name"),
+                            "order_id": order_id,
+                            "order_number": r.get::<String, _>("order_number"),
+                            "total_amount": r.get::<Decimal, _>("total_amount").to_string(),
+                        }),
+                        5,
+                    )
+                    .await?;
+                }
+            }
+        }
     }
 
     Ok(next_status.to_string())
@@ -529,6 +597,59 @@ pub async fn finalize_verified_payment_tx(
             actor_id,
         )
         .await?;
+    }
+
+    // Enqueue PAYMENT_SUCCESS & RECEIPT_ISSUED notifications (strictly inside committed tx)
+    let cust_notif = sqlx::query(
+        r#"
+        SELECT c.phone, out.name AS outlet_name
+        FROM orders o
+        JOIN outlets out ON out.id = o.outlet_id
+        LEFT JOIN customers c ON c.id = o.customer_id
+        WHERE o.id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(r) = cust_notif {
+        if let Some(phone) = r.get::<Option<String>, _>("phone") {
+            let outlet_name: String = r.get("outlet_name");
+            let pay_ev_id = format!("PAYMENT_SUCCESS:{payment_id}");
+            let _ = enqueue_notification_tx(
+                tx,
+                outlet_id,
+                &pay_ev_id,
+                "PAYMENT_SUCCESS",
+                &phone,
+                json!({
+                    "outlet_name": outlet_name,
+                    "order_id": order_id,
+                    "order_number": order_number,
+                    "total_amount": total_amount.to_string(),
+                }),
+                5,
+            )
+            .await?;
+
+            let rec_ev_id = format!("RECEIPT_ISSUED:{receipt_id}");
+            let _ = enqueue_notification_tx(
+                tx,
+                outlet_id,
+                &rec_ev_id,
+                "RECEIPT_ISSUED",
+                &phone,
+                json!({
+                    "outlet_name": outlet_name,
+                    "order_id": order_id,
+                    "order_number": order_number,
+                    "receipt_number": receipt_number,
+                    "total_amount": total_amount.to_string(),
+                }),
+                5,
+            )
+            .await?;
+        }
     }
 
     write_outbox(

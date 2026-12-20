@@ -1,0 +1,71 @@
+# Isolated GOWA v10.7.0 Sandbox Stack (SEPARATE from POS database & lifecycle)
+# Usage (after extracting GOWA v10.7.0 source to GOWA_SRC_DIR and setting secrets in .env.gowa):
+#   docker compose -f docker-compose.gowa.sandbox.yml --env-file .env.gowa up -d --build
+#
+# Security guarantees:
+# - NO host port published to LAN or public internet (internal Docker network only)
+# - Separate database (SQLite in dedicated volume; zero access to POS PostgreSQL)
+# - APP_STATICS_REQUIRE_AUTH=true (QR & media protected)
+# - APP_UI_AUTO_UPDATE=false & APP_UI_ENABLED=false (no unpinned runtime downloads)
+# - Base images inside GOWA docker/golang.Dockerfile are SHA-256 digest pinned (v10.7.0)
+# - Resource limits & log rotation enabled
+
+services:
+  gowa_sandbox:
+    build:
+      context: ${GOWA_SRC_DIR:-./vendor/gowa-v10.7.0}
+      dockerfile: ./docker/golang.Dockerfile
+    container_name: pos-gowa-sandbox
+    restart: "on-failure"
+    mem_limit: 512m
+    cpus: "1.0"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 3000
+      APP_DEBUG: "false"
+      APP_BASIC_AUTH: ${GOWA_BASIC_AUTH:?Wajib set GOWA_BASIC_AUTH (user:strong_pass)}
+      APP_STATICS_REQUIRE_AUTH: "true"
+      APP_ALLOW_UNAUTHENTICATED: "false"
+      APP_UI_ENABLED: "false"
+      APP_UI_AUTO_UPDATE: "false"
+      APP_TIMEZONE: Asia/Jakarta
+      DB_URI: file:storages/whatsapp.db?_foreign_keys=on
+      MEDIA_STORAGE: local
+      WHATSAPP_AUTO_REPLY: ""
+      WHATSAPP_AUTO_MARK_READ: "false"
+      WHATSAPP_AUTO_DOWNLOAD_MEDIA: "false"
+      WHATSAPP_WEBHOOK: http://pos-backend:8080/api/v1/integrations/whatsapp/webhook
+      WHATSAPP_WEBHOOK_SECRET: ${GOWA_WEBHOOK_SECRET:?Wajib set GOWA_WEBHOOK_SECRET stabil}
+      WHATSAPP_WEBHOOK_EVENTS: message,message.ack,device.paired,device.connected,device.disconnected,device.logged_out,device.temporary_ban
+      WHATSAPP_WEBHOOK_MAX_ATTEMPTS: "5"
+      WHATSAPP_WEBHOOK_TIMEOUT: "10s"
+      WHATSAPP_SEND_PACING_ENABLED: "true"
+      WHATSAPP_SEND_PACING_DAILY_LIMITS: "20,40,80"
+      WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS: "5,10,20"
+    volumes:
+      - gowa_sandbox_storages:/app/storages
+      - gowa_sandbox_statics:/app/statics
+    networks:
+      - pos_gowa_internal
+      - gowa_egress
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+networks:
+  pos_gowa_internal:
+    name: pos_gowa_internal
+    internal: true
+  gowa_egress:
+    driver: bridge
+
+volumes:
+  gowa_sandbox_storages:
+  gowa_sandbox_statics:

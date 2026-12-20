@@ -5,10 +5,14 @@ use pos_backend::{
     rate_limit::RateLimiter,
     realtime::{RealtimeHub, SseTicketStore},
     routes,
-    services::audit::run_outbox_dispatcher,
+    services::{
+        audit::run_outbox_dispatcher,
+        gowa::{run_notification_worker, GowaClient},
+    },
     AppState,
 };
 use std::net::SocketAddr;
+use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -33,6 +37,7 @@ async fn main() {
         app_env = %config.app_env,
         dev_seed = config.enable_dev_seed,
         cookie_secure = config.cookie_secure,
+        notif_worker = config.notification_worker_enabled,
         "Menghubungkan ke PostgreSQL dan menjalankan migrasi..."
     );
 
@@ -75,13 +80,25 @@ async fn main() {
         config.admin_rate_limit_window_secs,
     );
 
-    // FINDING-004: Start transactional outbox dispatcher worker
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // Core transactional outbox dispatcher
     let outbox_pool = pool.clone();
     let outbox_realtime = realtime.clone();
     let outbox_poll_ms = config.outbox_poll_interval_ms;
     tokio::spawn(async move {
         run_outbox_dispatcher(outbox_pool, outbox_realtime, outbox_poll_ms).await;
     });
+
+    // Isolated GOWA WhatsApp notification worker (failure-isolated from POS requests)
+    if config.notification_worker_enabled {
+        let notif_pool = pool.clone();
+        let gowa_client = GowaClient::from_config(&config);
+        let poll_ms = config.notification_poll_interval_ms;
+        tokio::spawn(async move {
+            run_notification_worker(notif_pool, gowa_client, poll_ms, shutdown_rx).await;
+        });
+    }
 
     let state = AppState {
         pool,
@@ -100,5 +117,12 @@ async fn main() {
     tracing::info!("POS Backend berjalan di http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind port");
-    axum::serve(listener, app).await.expect("server error");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("Menerima sinyal shutdown, menghentikan worker dengan aman...");
+            let _ = shutdown_tx.send(true);
+        })
+        .await
+        .expect("server error");
 }

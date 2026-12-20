@@ -19,6 +19,14 @@ pub struct Config {
     pub admin_rate_limit_max: usize,
     pub admin_rate_limit_window_secs: u64,
     pub outbox_poll_interval_ms: u64,
+    pub gowa_base_url: String,
+    pub gowa_basic_auth: String,
+    pub gowa_webhook_secret: String,
+    pub gowa_webhook_tolerance_secs: i64,
+    pub gowa_timeout_secs: u64,
+    pub gowa_max_attempts: i32,
+    pub notification_poll_interval_ms: u64,
+    pub notification_worker_enabled: bool,
 }
 
 impl Config {
@@ -121,6 +129,28 @@ impl Config {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1000);
+        let gowa_base_url = env::var("GOWA_BASE_URL").unwrap_or_default().trim_end_matches('/').to_string();
+        let gowa_basic_auth = env::var("GOWA_BASIC_AUTH").unwrap_or_default();
+        let gowa_webhook_secret = env::var("GOWA_WEBHOOK_SECRET").unwrap_or_default();
+        let gowa_webhook_tolerance_secs = env::var("GOWA_WEBHOOK_TOLERANCE_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let gowa_timeout_secs = env::var("GOWA_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10);
+        let gowa_max_attempts = env::var("GOWA_MAX_ATTEMPTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5);
+        let notification_poll_interval_ms = env::var("NOTIFICATION_POLL_INTERVAL_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2000);
+        let notification_worker_enabled = env::var("NOTIFICATION_WORKER_ENABLED")
+            .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
+            .unwrap_or(true);
 
         Self {
             app_env,
@@ -137,6 +167,14 @@ impl Config {
             admin_rate_limit_max,
             admin_rate_limit_window_secs,
             outbox_poll_interval_ms,
+            gowa_base_url,
+            gowa_basic_auth,
+            gowa_webhook_secret,
+            gowa_webhook_tolerance_secs,
+            gowa_timeout_secs,
+            gowa_max_attempts,
+            notification_poll_interval_ms,
+            notification_worker_enabled,
         }
     }
 }
@@ -161,6 +199,14 @@ mod tests {
             admin_rate_limit_max: 30,
             admin_rate_limit_window_secs: 60,
             outbox_poll_interval_ms: 1000,
+            gowa_base_url: String::new(),
+            gowa_basic_auth: String::new(),
+            gowa_webhook_secret: String::new(),
+            gowa_webhook_tolerance_secs: 300,
+            gowa_timeout_secs: 10,
+            gowa_max_attempts: 5,
+            notification_poll_interval_ms: 2000,
+            notification_worker_enabled: false,
         }
     }
 

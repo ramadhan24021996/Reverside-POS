@@ -19,6 +19,7 @@ import { RecipesPage, SuppliersPage } from './components/pages/RecipesSuppliersP
 import { CustomersPage, MembersPage } from './components/pages/CustomersMembersPage';
 import { ReportsPage } from './components/pages/ReportsPage';
 import { AuditLogPage, SettingsPage, UsersRolesPage } from './components/pages/AdminPages';
+import { WhatsAppIntegrationPage } from './components/pages/WhatsAppIntegrationPage';
 
 const PAGE_TITLES: Record<PageKey, string> = {
   dashboard: 'Dashboard Operasional',
@@ -39,6 +40,7 @@ const PAGE_TITLES: Record<PageKey, string> = {
   reports: 'Laporan Bisnis & Rekonsiliasi',
   users: 'Manajemen User & Role',
   audit: 'Audit Log Sistem',
+  whatsapp: 'Integrasi — WhatsApp Gateway (Sandbox)',
   settings: 'Pengaturan Outlet',
 };
 
@@ -89,6 +91,7 @@ const AuthenticatedApp: React.FC = () => {
       case 'reports': return <ReportsPage />;
       case 'users': return <UsersRolesPage />;
       case 'audit': return <AuditLogPage />;
+      case 'whatsapp': return <WhatsAppIntegrationPage />;
       case 'settings': return <SettingsPage />;
     }
   };

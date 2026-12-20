@@ -49,6 +49,7 @@ export type PageKey =
   | 'reports'
   | 'users'
   | 'audit'
+  | 'whatsapp'
   | 'settings';
 
 interface NavGroup {
@@ -111,6 +112,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'users', label: 'User & Role', icon: <Shield className="w-4 h-4" />, perm: 'user.manage' },
       { key: 'audit', label: 'Audit Log', icon: <FileSearch className="w-4 h-4" />, perm: 'audit.view' },
+      { key: 'whatsapp', label: 'WhatsApp Gateway', icon: <Wifi className="w-4 h-4" />, perm: 'integration.view' },
       { key: 'settings', label: 'Pengaturan', icon: <Settings className="w-4 h-4" />, perm: 'settings.manage' },
     ],
   },
