@@ -16,8 +16,9 @@ const DEMO_ACCOUNTS = [
 
 export const LoginPage: React.FC = () => {
   const { login } = useAuth();
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('demo1234');
+  const showDemo = import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true' || import.meta.env.DEV;
+  const [username, setUsername] = useState(showDemo ? 'admin' : '');
+  const [password, setPassword] = useState(showDemo ? 'demo1234' : '');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -59,26 +60,28 @@ export const LoginPage: React.FC = () => {
           Masuk ke Sistem
         </Button>
       </form>
-      <div className="mt-6 pt-5 border-t border-stone-200">
-        <p className="text-[11px] font-medium text-stone-500 text-center mb-2">
-          Akun demo development (password: <code className="bg-stone-100 px-1 rounded">demo1234</code>)
-        </p>
-        <div className="flex flex-wrap justify-center gap-1.5">
-          {DEMO_ACCOUNTS.map((acc) => (
-            <button
-              key={acc.username}
-              type="button"
-              onClick={() => {
-                setUsername(acc.username);
-                setPassword('demo1234');
-              }}
-              className="text-[11px] px-2.5 py-1 rounded-full bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-900 transition-colors"
-            >
-              {acc.label}
-            </button>
-          ))}
+      {showDemo && (
+        <div className="mt-6 pt-5 border-t border-stone-200">
+          <p className="text-[11px] font-medium text-stone-500 text-center mb-2">
+            Akun demo development (password: <code className="bg-stone-100 px-1 rounded">demo1234</code>)
+          </p>
+          <div className="flex flex-wrap justify-center gap-1.5">
+            {DEMO_ACCOUNTS.map((acc) => (
+              <button
+                key={acc.username}
+                type="button"
+                onClick={() => {
+                  setUsername(acc.username);
+                  setPassword('demo1234');
+                }}
+                className="text-[11px] px-2.5 py-1 rounded-full bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-900 transition-colors"
+              >
+                {acc.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
     </AuthenticationTemplate>
   );
 };

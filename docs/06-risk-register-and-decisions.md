@@ -22,4 +22,8 @@
 | Perubahan harga/resep mengubah histori | Laporan tidak akurat | Snapshot harga/label/pajak di `order_items`, `receipts`, dan `recipe_versions` |
 | Stok negatif tanpa pengawasan | Selisih inventori | Warning eksplisit + alert stok rendah + modul Stock Opname & alasan wajib |
 | Kebocoran akses lintas peran | Fraud refund/void/diskon | RBAC backend di setiap endpoint + audit log immutable |
-| Secret default di dev | Risiko bila dipakai di prod | `.env.example` + peringatan wajib ganti secret sebelum deployment produksi |
+| Secret default di dev | Risiko bila dipakai di prod | Mitigasi: `Config::validate()` **fail-closed** pada `APP_ENV=production` + `ENABLE_DEV_SEED=false` (`VERIFIED`) |
+| Brute force login / admin | Pengambilalihan akun | Mitigasi: sliding-window `RateLimiter` HTTP `429` + audit `auth.rate_limited` (`VERIFIED`) |
+| Kebocoran token SSE di URL | Session hijacking via log | Mitigasi: `HttpOnly; SameSite=Lax` cookie + one-time SHA-256 SSE ticket, legacy `?token=` ditolak (`VERIFIED`) |
+| Outbox premature `PUBLISHED` | Kehilangan event integrasi | Mitigasi: migrasi `0003_outbox_reliability.sql` + worker dispatcher `PENDING -> PUBLISHED` (`VERIFIED`) |
+| In-memory limiter/ticket | Tidak berbagi state antar replica | Risiko residual bila multi-instance; pindahkan ke Redis saat horizontal scaling |

@@ -1,5 +1,6 @@
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
+use crate::models::domain::can_transition_order;
 use crate::services::{
     audit::write_audit,
     inventory::reverse_order_consumption_tx,
@@ -10,7 +11,8 @@ use crate::services::{
 use crate::AppState;
 use axum::{
     extract::{Path, Query, State},
-    http::HeaderMap,
+    http::{header::HeaderValue, HeaderMap},
+    response::IntoResponse,
     routing::{get, patch, post},
     Json, Router,
 };
@@ -40,15 +42,34 @@ pub struct OrderFilter {
     pub status: Option<String>,
     pub payment_status: Option<String>,
     pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 
 async fn list_orders(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(filter): Query<OrderFilter>,
-) -> AppResult<Json<Vec<Value>>> {
+) -> AppResult<axum::response::Response> {
     auth.require_any_permission(&["order.view", "payment.view", "dashboard.view"])?;
     let limit = filter.limit.unwrap_or(100).clamp(1, 300);
+    let offset = filter.offset.unwrap_or(0).max(0);
+    let status_f = filter.status.as_deref().filter(|s| !s.is_empty());
+    let pay_f = filter.payment_status.as_deref().filter(|s| !s.is_empty());
+
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM orders o
+        WHERE o.outlet_id = $1
+          AND ($2::TEXT IS NULL OR o.status = $2)
+          AND ($3::TEXT IS NULL OR o.payment_status = $3)
+        "#,
+    )
+    .bind(auth.outlet_id)
+    .bind(status_f)
+    .bind(pay_f)
+    .fetch_one(&state.pool)
+    .await?;
 
     let rows = sqlx::query(
         r#"
@@ -65,42 +86,54 @@ async fn list_orders(
           AND ($2::TEXT IS NULL OR o.status = $2)
           AND ($3::TEXT IS NULL OR o.payment_status = $3)
         ORDER BY o.created_at DESC
-        LIMIT $4
+        LIMIT $4 OFFSET $5
         "#,
     )
     .bind(auth.outlet_id)
-    .bind(filter.status.as_deref().filter(|s| !s.is_empty()))
-    .bind(filter.payment_status.as_deref().filter(|s| !s.is_empty()))
+    .bind(status_f)
+    .bind(pay_f)
     .bind(limit)
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
 
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| {
-                json!({
-                    "id": r.get::<Uuid, _>("id"),
-                    "order_number": r.get::<String, _>("order_number"),
-                    "order_type": r.get::<String, _>("order_type"),
-                    "status": r.get::<String, _>("status"),
-                    "payment_status": r.get::<String, _>("payment_status"),
-                    "subtotal": r.get::<Decimal, _>("subtotal").to_string(),
-                    "discount_amount": r.get::<Decimal, _>("discount_amount").to_string(),
-                    "loyalty_discount_amount": r.get::<Decimal, _>("loyalty_discount_amount").to_string(),
-                    "service_charge_amount": r.get::<Decimal, _>("service_charge_amount").to_string(),
-                    "tax_amount": r.get::<Decimal, _>("tax_amount").to_string(),
-                    "total_amount": r.get::<Decimal, _>("total_amount").to_string(),
-                    "notes": r.get::<Option<String>, _>("notes"),
-                    "table_code": r.get::<Option<String>, _>("table_code"),
-                    "customer_name": r.get::<Option<String>, _>("customer_name"),
-                    "waiter_name": r.get::<String, _>("waiter_name"),
-                    "item_count": r.get::<i32, _>("item_count"),
-                    "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
-                    "submitted_at": r.get::<Option<DateTime<Utc>>, _>("submitted_at").map(|d| d.to_rfc3339()),
-                })
+    let data: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "order_number": r.get::<String, _>("order_number"),
+                "order_type": r.get::<String, _>("order_type"),
+                "status": r.get::<String, _>("status"),
+                "payment_status": r.get::<String, _>("payment_status"),
+                "subtotal": r.get::<Decimal, _>("subtotal").to_string(),
+                "discount_amount": r.get::<Decimal, _>("discount_amount").to_string(),
+                "loyalty_discount_amount": r.get::<Decimal, _>("loyalty_discount_amount").to_string(),
+                "service_charge_amount": r.get::<Decimal, _>("service_charge_amount").to_string(),
+                "tax_amount": r.get::<Decimal, _>("tax_amount").to_string(),
+                "total_amount": r.get::<Decimal, _>("total_amount").to_string(),
+                "notes": r.get::<Option<String>, _>("notes"),
+                "table_code": r.get::<Option<String>, _>("table_code"),
+                "customer_name": r.get::<Option<String>, _>("customer_name"),
+                "waiter_name": r.get::<String, _>("waiter_name"),
+                "item_count": r.get::<i32, _>("item_count"),
+                "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
+                "submitted_at": r.get::<Option<DateTime<Utc>>, _>("submitted_at").map(|d| d.to_rfc3339()),
             })
-            .collect(),
-    ))
+        })
+        .collect();
+
+    let mut resp = Json(data).into_response();
+    if let Ok(v) = HeaderValue::from_str(&total.to_string()) {
+        resp.headers_mut().insert("x-total-count", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&limit.to_string()) {
+        resp.headers_mut().insert("x-limit", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&offset.to_string()) {
+        resp.headers_mut().insert("x-offset", v);
+    }
+    Ok(resp)
 }
 
 async fn get_order_detail(
@@ -698,6 +731,11 @@ async fn cancel_order(
     if status == "CANCELLED" {
         return Ok(Json(json!({ "ok": true, "already_cancelled": true })));
     }
+    if !can_transition_order(&status, "CANCELLED") {
+        return Err(AppError::conflict(format!(
+            "Order berstatus {status} tidak dapat dibatalkan"
+        )));
+    }
     if pay_status == "PAID" {
         return Err(AppError::conflict(
             "Order sudah dibayar; lakukan refund terlebih dahulu melalui menu Pembayaran",
@@ -822,6 +860,11 @@ async fn mark_order_served(
     let cur: String = ord.get("status");
     let pay_status: String = ord.get("payment_status");
     let next = if pay_status == "PAID" { "COMPLETED" } else { "SERVED" };
+    if !can_transition_order(&cur, next) {
+        return Err(AppError::conflict(format!(
+            "Transisi status order dari {cur} ke {next} tidak diizinkan"
+        )));
+    }
 
     sqlx::query("UPDATE order_items SET status = 'SERVED', updated_at = NOW() WHERE order_id = $1 AND status IN ('READY','PREPARING','QUEUED','ACCEPTED')")
         .bind(id)

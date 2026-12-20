@@ -1,34 +1,76 @@
-use crate::auth::load_auth_user_by_token;
+use crate::auth::{extract_cookie_token, load_auth_user_by_token, AuthUser};
 use crate::error::{AppError, AppResult};
+use crate::routes::auth::SSE_COOKIE_NAME;
 use crate::AppState;
 use axum::{
     extract::{Query, State},
+    http::HeaderMap,
     response::sse::{Event, KeepAlive, Sse},
-    routing::get,
-    Router,
+    routing::{get, post},
+    Json, Router,
 };
 use futures::stream::Stream;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use std::convert::Infallible;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/events/stream", get(event_stream))
+    Router::new()
+        .route("/events/ticket", post(issue_sse_ticket))
+        .route("/events/stream", get(event_stream))
 }
 
 #[derive(Deserialize)]
 pub struct StreamQuery {
+    pub ticket: Option<String>,
     pub token: Option<String>,
+}
+
+/// Issue a short-lived (30s) single-use SSE ticket using Bearer authentication.
+/// Prevents long-lived session tokens from appearing in URL query strings (FINDING-002).
+async fn issue_sse_ticket(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<Value>> {
+    let ticket = state.sse_tickets.issue(auth);
+    Ok(Json(json!({
+        "ticket": ticket,
+        "expires_in_secs": 30,
+    })))
 }
 
 async fn event_stream(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<StreamQuery>,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let token = q
-        .token
-        .ok_or_else(|| AppError::unauthorized("Token diperlukan untuk stream realtime"))?;
-    let user = load_auth_user_by_token(&state.pool, &token).await?;
+    // Reject cross-origin EventSource attempts when Origin header is present and untrusted
+    if let Some(origin) = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !state.config.cors_allowed_origins.iter().any(|o| o == origin) {
+            return Err(AppError::forbidden("Origin tidak diizinkan untuk stream SSE"));
+        }
+    }
+
+    // Priority: 1) HttpOnly cookie, 2) single-use ticket, 3) legacy query token (disabled by default)
+    let user = if let Some(cookie_tok) = extract_cookie_token(&headers, SSE_COOKIE_NAME) {
+        load_auth_user_by_token(&state.pool, &cookie_tok).await?
+    } else if let Some(ref ticket) = q.ticket {
+        state
+            .sse_tickets
+            .consume(ticket)
+            .ok_or_else(|| AppError::unauthorized("Ticket SSE tidak valid atau sudah kedaluwarsa"))?
+    } else if state.config.allow_legacy_sse_query_token {
+        let token = q
+            .token
+            .ok_or_else(|| AppError::unauthorized("Autentikasi diperlukan untuk stream realtime"))?;
+        load_auth_user_by_token(&state.pool, &token).await?
+    } else {
+        return Err(AppError::unauthorized(
+            "Gunakan cookie HttpOnly atau POST /api/v1/events/ticket untuk stream realtime",
+        ));
+    };
+
     let rx = state.realtime.subscribe();
 
     let stream = BroadcastStream::new(rx).filter_map(move |item| match item {

@@ -4,11 +4,19 @@ use crate::auth::{
 use crate::error::{AppError, AppResult};
 use crate::services::audit::write_audit;
 use crate::AppState;
-use axum::{extract::State, http::request::Parts, routing::{get, post}, Json, Router};
+use axum::{
+    extract::State,
+    http::{header, request::Parts, HeaderMap, HeaderValue},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
+
+pub const SSE_COOKIE_NAME: &str = "pos_sse_session";
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -40,13 +48,62 @@ pub struct UserInfo {
     pub permissions: Vec<String>,
 }
 
+fn client_ip_from_headers(headers: &HeaderMap) -> String {
+    if let Some(val) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let s = val.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    if let Some(val) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = val.split(',').next() {
+            let s = first.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+fn build_sse_cookie(token: &str, max_age_secs: i64, secure: bool) -> String {
+    let sec = if secure { "; Secure" } else { "" };
+    format!(
+        "{SSE_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/api/v1/events; Max-Age={max_age_secs}{sec}"
+    )
+}
+
 async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
-) -> AppResult<Json<LoginResponse>> {
+) -> AppResult<Response> {
     let username = req.username.trim();
     if username.is_empty() || req.password.is_empty() {
         return Err(AppError::bad_request("Username dan password wajib diisi"));
+    }
+
+    // FINDING-001: Sliding-window rate limit keyed by client IP + username
+    let client_ip = client_ip_from_headers(&headers);
+    let rate_key = format!("login:{client_ip}:{}", username.to_lowercase());
+    if let Err(retry_after) = state.login_limiter.check(&rate_key) {
+        let _ = write_audit(
+            &state.pool,
+            None,
+            None,
+            Some(username),
+            "auth.rate_limited",
+            "SESSION",
+            None,
+            "DENIED",
+            Some("Terlalu banyak percobaan login"),
+            Some(serde_json::json!({ "client_ip": client_ip, "retry_after_secs": retry_after })),
+        )
+        .await;
+        return Err(AppError::too_many_requests(
+            format!("Terlalu banyak percobaan login. Coba lagi dalam {retry_after} detik."),
+            retry_after,
+        ));
     }
 
     let row = sqlx::query(
@@ -57,6 +114,19 @@ async fn login(
     .await?;
 
     let Some(u) = row else {
+        let _ = write_audit(
+            &state.pool,
+            None,
+            None,
+            Some(username),
+            "auth.login",
+            "SESSION",
+            None,
+            "FAILED",
+            Some("Username tidak ditemukan"),
+            Some(serde_json::json!({ "client_ip": client_ip })),
+        )
+        .await;
         return Err(AppError::unauthorized("Username atau password salah"));
     };
 
@@ -94,7 +164,7 @@ async fn login(
             None,
             "FAILED",
             Some("Password salah"),
-            None,
+            Some(serde_json::json!({ "client_ip": client_ip })),
         )
         .await;
         return Err(AppError::unauthorized("Username atau password salah"));
@@ -105,11 +175,12 @@ async fn login(
     let expires_at = Utc::now() + Duration::hours(state.config.session_ttl_hours);
 
     sqlx::query(
-        "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+        "INSERT INTO sessions (user_id, token_hash, expires_at, ip_address) VALUES ($1, $2, $3, $4)",
     )
     .bind(user_id)
     .bind(&token_hash)
     .bind(expires_at)
+    .bind(&client_ip)
     .execute(&state.pool)
     .await?;
 
@@ -154,8 +225,8 @@ async fn login(
     )
     .await;
 
-    Ok(Json(LoginResponse {
-        token: raw_token,
+    let body = LoginResponse {
+        token: raw_token.clone(),
         expires_at: expires_at.to_rfc3339(),
         user: UserInfo {
             id: user_id,
@@ -165,17 +236,30 @@ async fn login(
             roles,
             permissions,
         },
-    }))
+    };
+
+    let mut resp = Json(body).into_response();
+    let max_age = state.config.session_ttl_hours * 3600;
+    let cookie = build_sse_cookie(&raw_token, max_age, state.config.cookie_secure);
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
 }
 
 async fn logout(
     State(state): State<AppState>,
     auth: AuthUser,
     req: axum::http::Request<axum::body::Body>,
-) -> AppResult<Json<serde_json::Value>> {
+) -> AppResult<Response> {
     let (parts, _) = req.into_parts();
     revoke_session_from_parts(&state, &parts, &auth).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    let clear_cookie = build_sse_cookie("", 0, state.config.cookie_secure);
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
 }
 
 async fn revoke_session_from_parts(state: &AppState, parts: &Parts, auth: &AuthUser) -> AppResult<()> {

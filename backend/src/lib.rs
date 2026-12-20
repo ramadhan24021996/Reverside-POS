@@ -3,12 +3,14 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod models;
+pub mod rate_limit;
 pub mod realtime;
 pub mod routes;
 pub mod services;
 
 use config::Config;
-use realtime::RealtimeHub;
+use rate_limit::RateLimiter;
+use realtime::{RealtimeHub, SseTicketStore};
 use sqlx::PgPool;
 
 #[derive(Clone)]
@@ -16,4 +18,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub config: Config,
     pub realtime: RealtimeHub,
+    pub sse_tickets: SseTicketStore,
+    pub login_limiter: RateLimiter,
+    pub admin_limiter: RateLimiter,
 }

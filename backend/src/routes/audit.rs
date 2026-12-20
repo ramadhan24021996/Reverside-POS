@@ -24,44 +24,61 @@ pub fn router() -> Router<AppState> {
 pub struct AuditQuery {
     pub action: Option<String>,
     pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 
 async fn list_audit_logs(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<AuditQuery>,
-) -> AppResult<Json<Vec<Value>>> {
+) -> AppResult<axum::response::Response> {
     auth.require_permission("audit.view")?;
     let limit = q.limit.unwrap_or(150).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let act_f = q.action.as_deref().filter(|s| !s.is_empty()).map(|s| format!("%{s}%"));
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE ($1::TEXT IS NULL OR action ILIKE $1)",
+    )
+    .bind(act_f.as_deref())
+    .fetch_one(&state.pool)
+    .await?;
+
     let rows = sqlx::query(
         r#"
         SELECT id, actor_username, action, resource_type, resource_id, outcome, reason, metadata, created_at
         FROM audit_logs
         WHERE ($1::TEXT IS NULL OR action ILIKE $1)
         ORDER BY created_at DESC
-        LIMIT $2
+        LIMIT $2 OFFSET $3
         "#,
     )
-    .bind(q.action.as_deref().filter(|s| !s.is_empty()).map(|s| format!("%{s}%")))
+    .bind(act_f.as_deref())
     .bind(limit)
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
 
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| json!({
-                "id": r.get::<uuid::Uuid, _>("id"),
-                "actor_username": r.get::<Option<String>, _>("actor_username"),
-                "action": r.get::<String, _>("action"),
-                "resource_type": r.get::<String, _>("resource_type"),
-                "resource_id": r.get::<Option<String>, _>("resource_id"),
-                "outcome": r.get::<String, _>("outcome"),
-                "reason": r.get::<Option<String>, _>("reason"),
-                "metadata": r.get::<Option<Value>, _>("metadata"),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
-            }))
-            .collect(),
-    ))
+    let data: Vec<Value> = rows
+        .into_iter()
+        .map(|r| json!({
+            "id": r.get::<uuid::Uuid, _>("id"),
+            "actor_username": r.get::<Option<String>, _>("actor_username"),
+            "action": r.get::<String, _>("action"),
+            "resource_type": r.get::<String, _>("resource_type"),
+            "resource_id": r.get::<Option<String>, _>("resource_id"),
+            "outcome": r.get::<String, _>("outcome"),
+            "reason": r.get::<Option<String>, _>("reason"),
+            "metadata": r.get::<Option<Value>, _>("metadata"),
+            "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
+        }))
+        .collect();
+
+    let mut resp = axum::response::IntoResponse::into_response(Json(data));
+    if let Ok(v) = axum::http::HeaderValue::from_str(&total.to_string()) {
+        resp.headers_mut().insert("x-total-count", v);
+    }
+    Ok(resp)
 }
 
 async fn get_settings(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
@@ -208,7 +225,7 @@ async fn update_settings(
 async fn list_outbox(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Vec<Value>>> {
     auth.require_permission("audit.view")?;
     let rows = sqlx::query(
-        "SELECT id, event_type, aggregate_type, aggregate_id, payload, status, created_at FROM outbox_events ORDER BY created_at DESC LIMIT 100",
+        "SELECT id, event_type, aggregate_type, aggregate_id, payload, status, attempts, max_attempts, last_error, created_at, published_at FROM outbox_events ORDER BY created_at DESC LIMIT 100",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -221,7 +238,11 @@ async fn list_outbox(State(state): State<AppState>, auth: AuthUser) -> AppResult
                 "aggregate_id": r.get::<uuid::Uuid, _>("aggregate_id"),
                 "payload": r.get::<Value, _>("payload"),
                 "status": r.get::<String, _>("status"),
+                "attempts": r.get::<i32, _>("attempts"),
+                "max_attempts": r.get::<i32, _>("max_attempts"),
+                "last_error": r.get::<Option<String>, _>("last_error"),
                 "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
+                "published_at": r.get::<Option<DateTime<Utc>>, _>("published_at").map(|d| d.to_rfc3339()),
             }))
             .collect(),
     ))

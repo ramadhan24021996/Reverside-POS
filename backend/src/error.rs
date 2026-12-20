@@ -1,5 +1,5 @@
 use axum::{
-    http::StatusCode,
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -17,6 +17,8 @@ pub enum AppError {
     BadRequest(String),
     #[error("Conflict: {0}")]
     Conflict(String),
+    #[error("Too many requests: {0}")]
+    TooManyRequests(String, u64),
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("Internal error: {0}")]
@@ -50,22 +52,36 @@ impl AppError {
     pub fn unauthorized(msg: impl Into<String>) -> Self {
         Self::Unauthorized(msg.into())
     }
+    pub fn too_many_requests(msg: impl Into<String>, retry_after_secs: u64) -> Self {
+        Self::TooManyRequests(msg.into(), retry_after_secs)
+    }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let (status, code, message) = match &self {
-            AppError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", m.clone()),
-            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, "FORBIDDEN", m.clone()),
-            AppError::NotFound(m) => (StatusCode::NOT_FOUND, "NOT_FOUND", m.clone()),
-            AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR", m.clone()),
-            AppError::Conflict(m) => (StatusCode::CONFLICT, "CONFLICT", m.clone()),
+        let (status, code, message, retry_after) = match &self {
+            AppError::Unauthorized(m) => {
+                (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", m.clone(), None)
+            }
+            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, "FORBIDDEN", m.clone(), None),
+            AppError::NotFound(m) => (StatusCode::NOT_FOUND, "NOT_FOUND", m.clone(), None),
+            AppError::BadRequest(m) => {
+                (StatusCode::BAD_REQUEST, "VALIDATION_ERROR", m.clone(), None)
+            }
+            AppError::Conflict(m) => (StatusCode::CONFLICT, "CONFLICT", m.clone(), None),
+            AppError::TooManyRequests(m, secs) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                m.clone(),
+                Some(*secs),
+            ),
             AppError::Database(e) => {
                 tracing::error!(error = %e, "Database error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "DATABASE_ERROR",
                     "Terjadi kesalahan pada database.".to_string(),
+                    None,
                 )
             }
             AppError::Internal(m) => {
@@ -74,11 +90,25 @@ impl IntoResponse for AppError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "INTERNAL_ERROR",
                     "Terjadi kesalahan internal pada server.".to_string(),
+                    None,
                 )
             }
         };
 
-        (status, Json(ErrorEnvelope { error: ErrorBody { code, message } })).into_response()
+        let mut resp = (
+            status,
+            Json(ErrorEnvelope {
+                error: ErrorBody { code, message },
+            }),
+        )
+            .into_response();
+
+        if let Some(secs) = retry_after {
+            if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+        }
+        resp
     }
 }
 

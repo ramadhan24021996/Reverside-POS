@@ -1,4 +1,5 @@
 use crate::error::{AppError, AppResult};
+use crate::models::domain::can_transition_order;
 use crate::realtime::RealtimeHub;
 use crate::services::{
     audit::{write_audit, write_outbox},
@@ -293,7 +294,7 @@ pub async fn sync_order_prep_status_tx(
         "SUBMITTED"
     };
 
-    if next_status != current_status {
+    if next_status != current_status && can_transition_order(&current_status, next_status) {
         sqlx::query("UPDATE orders SET status = $2, updated_at = NOW() WHERE id = $1")
             .bind(order_id)
             .bind(next_status)

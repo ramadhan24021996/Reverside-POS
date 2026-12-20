@@ -1,5 +1,13 @@
 use axum::http::{header, HeaderValue, Method};
-use pos_backend::{config::Config, db, realtime::RealtimeHub, routes, AppState};
+use pos_backend::{
+    config::Config,
+    db,
+    rate_limit::RateLimiter,
+    realtime::{RealtimeHub, SseTicketStore},
+    routes,
+    services::audit::run_outbox_dispatcher,
+    AppState,
+};
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -16,7 +24,17 @@ async fn main() {
         .init();
 
     let config = Config::from_env();
-    tracing::info!("Menghubungkan ke PostgreSQL dan menjalankan migrasi...");
+    // FINDING-003: Fail-closed validation refuses insecure production configs at startup
+    config
+        .validate()
+        .unwrap_or_else(|e| panic!("Konfigurasi tidak valid: {e}"));
+
+    tracing::info!(
+        app_env = %config.app_env,
+        dev_seed = config.enable_dev_seed,
+        cookie_secure = config.cookie_secure,
+        "Menghubungkan ke PostgreSQL dan menjalankan migrasi..."
+    );
 
     let pool = db::connect_and_migrate(&config.database_url, config.enable_dev_seed)
         .await
@@ -30,7 +48,15 @@ async fn main() {
 
     let cors = CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS])
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
@@ -38,10 +64,32 @@ async fn main() {
             header::HeaderName::from_static("x-signature"),
         ]);
 
+    let realtime = RealtimeHub::new();
+    let sse_tickets = SseTicketStore::new(30);
+    let login_limiter = RateLimiter::new(
+        config.login_rate_limit_max,
+        config.login_rate_limit_window_secs,
+    );
+    let admin_limiter = RateLimiter::new(
+        config.admin_rate_limit_max,
+        config.admin_rate_limit_window_secs,
+    );
+
+    // FINDING-004: Start transactional outbox dispatcher worker
+    let outbox_pool = pool.clone();
+    let outbox_realtime = realtime.clone();
+    let outbox_poll_ms = config.outbox_poll_interval_ms;
+    tokio::spawn(async move {
+        run_outbox_dispatcher(outbox_pool, outbox_realtime, outbox_poll_ms).await;
+    });
+
     let state = AppState {
         pool,
         config: config.clone(),
-        realtime: RealtimeHub::new(),
+        realtime,
+        sse_tickets,
+        login_limiter,
+        admin_limiter,
     };
 
     let app = routes::build_router(state)

@@ -159,6 +159,19 @@ pub async fn load_auth_user_by_token(pool: &PgPool, raw_token: &str) -> AppResul
     })
 }
 
+pub fn extract_cookie_token(headers: &axum::http::HeaderMap, cookie_name: &str) -> Option<String> {
+    let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == cookie_name && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn extract_bearer_token(parts: &Parts) -> Option<String> {
     if let Some(auth_header) = parts.headers.get(axum::http::header::AUTHORIZATION) {
         if let Ok(s) = auth_header.to_str() {

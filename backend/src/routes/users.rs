@@ -83,6 +83,12 @@ async fn create_user(
     Json(req): Json<CreateUserReq>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("user.manage")?;
+    if let Err(retry) = state.admin_limiter.check(&format!("admin:{}", auth.user_id)) {
+        return Err(AppError::too_many_requests(
+            format!("Terlalu banyak aksi administratif. Coba lagi dalam {retry} detik."),
+            retry,
+        ));
+    }
     if req.username.trim().len() < 3 || req.password.len() < 6 {
         return Err(AppError::bad_request(
             "Username minimal 3 karakter dan password minimal 6 karakter",
@@ -262,6 +268,12 @@ async fn reset_password(
     Json(req): Json<ResetPasswordReq>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("user.manage")?;
+    if let Err(retry) = state.admin_limiter.check(&format!("admin:{}", auth.user_id)) {
+        return Err(AppError::too_many_requests(
+            format!("Terlalu banyak aksi reset password. Coba lagi dalam {retry} detik."),
+            retry,
+        ));
+    }
     if req.new_password.len() < 6 {
         return Err(AppError::bad_request("Password minimal 6 karakter"));
     }
@@ -342,6 +354,12 @@ async fn update_role_permissions(
     Json(req): Json<UpdateRolePermsReq>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("user.manage")?;
+    if let Err(retry) = state.admin_limiter.check(&format!("admin:{}", auth.user_id)) {
+        return Err(AppError::too_many_requests(
+            format!("Terlalu banyak perubahan izin. Coba lagi dalam {retry} detik."),
+            retry,
+        ));
+    }
     let mut tx = state.pool.begin().await?;
     sqlx::query("DELETE FROM role_permissions WHERE role_id = $1")
         .bind(id)

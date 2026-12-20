@@ -7,8 +7,9 @@ use crate::services::{
 };
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
-    http::HeaderMap,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue},
+    response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
@@ -33,11 +34,25 @@ pub fn router() -> Router<AppState> {
         .route("/payments/:id/refund", post(refund_payment))
 }
 
+#[derive(Deserialize)]
+pub struct PageQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
 async fn list_payments(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> AppResult<Json<Vec<Value>>> {
+    Query(page): Query<PageQuery>,
+) -> AppResult<axum::response::Response> {
     auth.require_permission("payment.view")?;
+    let limit = page.limit.unwrap_or(200).clamp(1, 500);
+    let offset = page.offset.unwrap_or(0).max(0);
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE outlet_id = $1")
+        .bind(auth.outlet_id)
+        .fetch_one(&state.pool)
+        .await?;
+
     let rows = sqlx::query(
         r#"
         SELECT p.id, p.order_id, o.order_number, p.payment_ref, p.method, p.provider,
@@ -50,40 +65,47 @@ async fn list_payments(
         LEFT JOIN receipts r ON r.payment_id = p.id
         WHERE p.outlet_id = $1
         ORDER BY p.created_at DESC
-        LIMIT 200
+        LIMIT $2 OFFSET $3
         "#,
     )
     .bind(auth.outlet_id)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
 
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| {
-                json!({
-                    "id": r.get::<Uuid, _>("id"),
-                    "order_id": r.get::<Uuid, _>("order_id"),
-                    "order_number": r.get::<String, _>("order_number"),
-                    "payment_ref": r.get::<String, _>("payment_ref"),
-                    "method": r.get::<String, _>("method"),
-                    "provider": r.get::<String, _>("provider"),
-                    "provider_mode": r.get::<String, _>("provider_mode"),
-                    "provider_ref": r.get::<Option<String>, _>("provider_ref"),
-                    "amount": r.get::<Decimal, _>("amount").to_string(),
-                    "tendered_amount": r.get::<Option<Decimal>, _>("tendered_amount").map(|d| d.to_string()),
-                    "change_amount": r.get::<Option<Decimal>, _>("change_amount").map(|d| d.to_string()),
-                    "status": r.get::<String, _>("status"),
-                    "refunded_amount": r.get::<Decimal, _>("refunded_amount").to_string(),
-                    "failure_reason": r.get::<Option<String>, _>("failure_reason"),
-                    "cashier_name": r.get::<String, _>("cashier_name"),
-                    "receipt_id": r.get::<Option<Uuid>, _>("receipt_id"),
-                    "receipt_number": r.get::<Option<String>, _>("receipt_number"),
-                    "verified_at": r.get::<Option<DateTime<Utc>>, _>("verified_at").map(|d| d.to_rfc3339()),
-                    "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
-                })
+    let data: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "order_id": r.get::<Uuid, _>("order_id"),
+                "order_number": r.get::<String, _>("order_number"),
+                "payment_ref": r.get::<String, _>("payment_ref"),
+                "method": r.get::<String, _>("method"),
+                "provider": r.get::<String, _>("provider"),
+                "provider_mode": r.get::<String, _>("provider_mode"),
+                "provider_ref": r.get::<Option<String>, _>("provider_ref"),
+                "amount": r.get::<Decimal, _>("amount").to_string(),
+                "tendered_amount": r.get::<Option<Decimal>, _>("tendered_amount").map(|d| d.to_string()),
+                "change_amount": r.get::<Option<Decimal>, _>("change_amount").map(|d| d.to_string()),
+                "status": r.get::<String, _>("status"),
+                "refunded_amount": r.get::<Decimal, _>("refunded_amount").to_string(),
+                "failure_reason": r.get::<Option<String>, _>("failure_reason"),
+                "cashier_name": r.get::<String, _>("cashier_name"),
+                "receipt_id": r.get::<Option<Uuid>, _>("receipt_id"),
+                "receipt_number": r.get::<Option<String>, _>("receipt_number"),
+                "verified_at": r.get::<Option<DateTime<Utc>>, _>("verified_at").map(|d| d.to_rfc3339()),
+                "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
             })
-            .collect(),
-    ))
+        })
+        .collect();
+
+    let mut resp = Json(data).into_response();
+    if let Ok(v) = HeaderValue::from_str(&total.to_string()) {
+        resp.headers_mut().insert("x-total-count", v);
+    }
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
