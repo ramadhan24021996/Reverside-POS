@@ -1,0 +1,602 @@
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { Send, CreditCard, Trash2, CheckCircle2, Banknote, QrCode } from 'lucide-react';
+import {
+  Badge,
+  Button,
+  Card,
+  CurrencyText,
+  NumberInput,
+  Select,
+  Spinner,
+  TextInput,
+} from '../atoms';
+import {
+  FormField,
+  NotificationBanner,
+  OrderLineItem,
+  PriceBreakdown,
+  ProductTile,
+  SearchField,
+} from '../molecules';
+import { ReceiptPreviewModal } from '../organisms';
+import { apiFetch } from '../../lib/api';
+import { newIdempotencyKey } from '../../lib/format';
+import { useAuth } from '../../hooks/useAuth';
+import type {
+  CartItem,
+  Category,
+  CustomerRecord,
+  DiningTable,
+  ModifierOption,
+  OutletSettings,
+  Product,
+  ReceiptRecord,
+} from '../../types';
+
+export const POSPage: React.FC = () => {
+  const { hasPermission } = useAuth();
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [tables, setTables] = useState<DiningTable[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [settings, setSettings] = useState<OutletSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [selectedCat, setSelectedCat] = useState<string>('ALL');
+  const [search, setSearch] = useState('');
+  const [orderType, setOrderType] = useState<'DINE_IN' | 'TAKEAWAY'>('DINE_IN');
+  const [tableId, setTableId] = useState<string>('');
+  const [customerId, setCustomerId] = useState<string>('');
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [orderNotes, setOrderNotes] = useState('');
+
+  // Modifier picker modal
+  const [modProduct, setModProduct] = useState<Product | null>(null);
+  const [pickedMods, setPickedMods] = useState<ModifierOption[]>([]);
+  const [itemNote, setItemNote] = useState('');
+
+  // Active order & Checkout state
+  const [activeOrder, setActiveOrder] = useState<{ id: string; order_number: string; total_amount: string } | null>(null);
+  const [payMethod, setPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD' | 'CREDIT_CARD'>('CASH');
+  const [tendered, setTendered] = useState<string>('');
+  const [pendingEpay, setPendingEpay] = useState<any | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptRecord | null>(null);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error' | 'info'; message: string } | null>(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [prods, cats, tbls, stg] = await Promise.all([
+        apiFetch<Product[]>('/products'),
+        apiFetch<Category[]>('/categories'),
+        apiFetch<DiningTable[]>('/tables'),
+        apiFetch<OutletSettings>('/settings'),
+      ]);
+      setProducts(prods);
+      setCategories(cats);
+      setTables(tbls);
+      setSettings(stg);
+      if (hasPermission('customer.view')) {
+        const custs = await apiFetch<CustomerRecord[]>('/customers');
+        setCustomers(custs);
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setLoading(false);
+    }
+  }, [hasPermission]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const filteredProducts = useMemo(() => {
+    return products.filter((p) => {
+      if (selectedCat !== 'ALL' && p.category_id !== selectedCat) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
+      }
+      return true;
+    });
+  }, [products, selectedCat, search]);
+
+  const availableTables = useMemo(
+    () => tables.filter((t) => !t.active_order_id && t.status !== 'OUT_OF_SERVICE'),
+    [tables]
+  );
+
+  // Preview calculation only — backend remains authoritative!
+  const preview = useMemo(() => {
+    const subtotal = cart.reduce((sum, it) => {
+      const modSum = it.selectedModifiers.reduce((m, o) => m + parseFloat(o.price_delta), 0);
+      return sum + (parseFloat(it.product.price) + modSum) * it.quantity;
+    }, 0);
+    const svcRate = settings?.service_charge_enabled ? parseFloat(settings.service_charge_rate) : 0;
+    const taxRate = settings?.tax_enabled ? parseFloat(settings.tax_rate) : 0;
+    const svc = Math.round(subtotal * svcRate);
+    const tax = Math.round((subtotal + svc) * taxRate);
+    return { subtotal, svc, tax, total: subtotal + svc + tax };
+  }, [cart, settings]);
+
+  const handleProductClick = (p: Product) => {
+    if (p.modifier_groups && p.modifier_groups.length > 0) {
+      setModProduct(p);
+      setPickedMods([]);
+      setItemNote('');
+    } else {
+      addToCart(p, [], '');
+    }
+  };
+
+  const addToCart = (product: Product, selectedModifiers: ModifierOption[], notes: string) => {
+    const modKey = selectedModifiers.map((m) => m.id).sort().join(',');
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (it) =>
+          it.product.id === product.id &&
+          it.notes === notes &&
+          it.selectedModifiers.map((m) => m.id).sort().join(',') === modKey
+      );
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + 1 };
+        return copy;
+      }
+      return [
+        ...prev,
+        {
+          localId: `${product.id}-${Date.now()}-${Math.random()}`,
+          product,
+          quantity: 1,
+          selectedModifiers,
+          notes,
+        },
+      ];
+    });
+  };
+
+  const toggleModOption = (opt: ModifierOption, maxSelect: number, groupOpts: ModifierOption[]) => {
+    setPickedMods((prev) => {
+      const exists = prev.some((m) => m.id === opt.id);
+      if (exists) return prev.filter((m) => m.id !== opt.id);
+      if (maxSelect === 1) {
+        const groupIds = new Set(groupOpts.map((g) => g.id));
+        return [...prev.filter((m) => !groupIds.has(m.id)), opt];
+      }
+      return [...prev, opt];
+    });
+  };
+
+  const handleSubmitOrder = async (andPay: boolean) => {
+    if (cart.length === 0) {
+      setNotice({ type: 'warning', message: 'Keranjang masih kosong.' });
+      return;
+    }
+    if (orderType === 'DINE_IN' && !tableId) {
+      setNotice({ type: 'warning', message: 'Pilih meja terlebih dahulu untuk order Dine-In.' });
+      return;
+    }
+    setSubmitting(true);
+    setNotice(null);
+    try {
+      const selectedCust = customers.find((c) => c.id === customerId);
+      const res = await apiFetch('/orders', {
+        method: 'POST',
+        idempotencyKey: newIdempotencyKey('ord'),
+        body: JSON.stringify({
+          order_type: orderType,
+          table_id: orderType === 'DINE_IN' ? tableId : null,
+          customer_id: customerId || null,
+          member_id: selectedCust?.member_id || null,
+          notes: orderNotes || null,
+          submit_immediately: true,
+          items: cart.map((c) => ({
+            product_id: c.product.id,
+            quantity: c.quantity,
+            modifier_option_ids: c.selectedModifiers.map((m) => m.id),
+            notes: c.notes || null,
+          })),
+        }),
+      });
+      const warnText = res.inventory_warnings?.length
+        ? ` | Peringatan: ${res.inventory_warnings.join('; ')}`
+        : '';
+      const ticketsText = res.tickets?.map((t: any) => `${t.station}: ${t.ticket_number}`).join(', ') || '';
+
+      setNotice({
+        type: res.inventory_warnings?.length ? 'warning' : 'success',
+        message: `Order ${res.order_number} dikirim ke POS Hub (${ticketsText})${warnText}`,
+      });
+
+      setCart([]);
+      setOrderNotes('');
+      setTableId('');
+      loadData();
+
+      if (andPay && hasPermission('payment.create')) {
+        setActiveOrder({ id: res.id, order_number: res.order_number, total_amount: res.total_amount });
+        setTendered(Math.ceil(parseFloat(res.total_amount)).toString());
+        setPendingEpay(null);
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePayCash = async () => {
+    if (!activeOrder) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch('/payments/cash', {
+        method: 'POST',
+        idempotencyKey: newIdempotencyKey('pay'),
+        body: JSON.stringify({
+          order_id: activeOrder.id,
+          tendered_amount: tendered,
+        }),
+      });
+      const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
+      setReceipt(rec);
+      const warn = res.inventory_warnings?.length ? ` · ${res.inventory_warnings.join('; ')}` : '';
+      const pts = res.points_earned > 0 ? ` · +${res.points_earned} poin loyalty` : '';
+      setNotice({
+        type: res.inventory_warnings?.length ? 'warning' : 'success',
+        message: `Pembayaran tunai berhasil! Kembalian Rp ${parseFloat(res.change_amount).toLocaleString('id-ID')}${pts}${warn}`,
+      });
+      setActiveOrder(null);
+      loadData();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleInitiateEpay = async () => {
+    if (!activeOrder) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch('/payments/initiate', {
+        method: 'POST',
+        idempotencyKey: newIdempotencyKey('epay'),
+        body: JSON.stringify({ order_id: activeOrder.id, method: payMethod }),
+      });
+      setPendingEpay(res);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSimulateWebhook = async (outcome: 'SUCCEEDED' | 'FAILED') => {
+    if (!pendingEpay) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch(`/payments/${pendingEpay.payment_id}/sandbox-simulate`, {
+        method: 'POST',
+        body: JSON.stringify({ outcome }),
+      });
+      if (outcome === 'SUCCEEDED') {
+        const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
+        setReceipt(rec);
+        setNotice({ type: 'success', message: `Webhook SANDBOX terverifikasi: ${res.receipt_number}` });
+        setActiveOrder(null);
+        setPendingEpay(null);
+        loadData();
+      } else {
+        setNotice({ type: 'warning', message: 'Simulasi pembayaran gagal. Order tetap UNPAID.' });
+        setPendingEpay(null);
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) return <Spinner label="Memuat katalog POS..." />;
+
+  return (
+    <div className="space-y-4">
+      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* Product Catalog */}
+        <div className="xl:col-span-8 space-y-3">
+          <Card className="p-3 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex-1">
+                <SearchField value={search} onChange={setSearch} placeholder="Cari menu atau SKU..." />
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                <Button
+                  size="sm"
+                  variant={selectedCat === 'ALL' ? 'primary' : 'secondary'}
+                  onClick={() => setSelectedCat('ALL')}
+                >
+                  Semua
+                </Button>
+                {categories.map((c) => (
+                  <Button
+                    key={c.id}
+                    size="sm"
+                    variant={selectedCat === c.id ? 'primary' : 'secondary'}
+                    onClick={() => setSelectedCat(c.id)}
+                    className="whitespace-nowrap"
+                  >
+                    {c.name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          </Card>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            {filteredProducts.map((p) => (
+              <ProductTile key={p.id} product={p} onSelect={handleProductClick} />
+            ))}
+          </div>
+        </div>
+
+        {/* Cart & Order Panel */}
+        <div className="xl:col-span-4 space-y-3 xl:sticky xl:top-0">
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-stone-900">Keranjang Order</h2>
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCart([])}
+                  className="text-xs text-red-600 hover:underline flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Kosongkan
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                size="sm"
+                variant={orderType === 'DINE_IN' ? 'primary' : 'secondary'}
+                onClick={() => setOrderType('DINE_IN')}
+              >
+                Dine-In
+              </Button>
+              <Button
+                size="sm"
+                variant={orderType === 'TAKEAWAY' ? 'primary' : 'secondary'}
+                onClick={() => setOrderType('TAKEAWAY')}
+              >
+                Takeaway
+              </Button>
+            </div>
+
+            {orderType === 'DINE_IN' && (
+              <FormField label="Pilih Meja">
+                <Select value={tableId} onChange={(e) => setTableId(e.target.value)}>
+                  <option value="">— Pilih meja tersedia —</option>
+                  {availableTables.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.table_code} ({t.area_name}, {t.capacity} kursi)
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            )}
+
+            {customers.length > 0 && (
+              <FormField label="Pelanggan / Member (Opsional)">
+                <Select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                  <option value="">Walk-in (Anonim)</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.display_name} {c.member_code ? `[${c.member_code} · ${c.points_balance} pts]` : ''}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            )}
+
+            <div className="max-h-64 overflow-y-auto divide-y divide-stone-100 border-y border-stone-200">
+              {cart.length === 0 ? (
+                <p className="text-xs text-stone-400 text-center py-8">
+                  Klik menu di samping untuk menambahkan item.
+                </p>
+              ) : (
+                cart.map((it) => (
+                  <OrderLineItem
+                    key={it.localId}
+                    item={it}
+                    onQtyChange={(q) =>
+                      setCart((prev) => prev.map((x) => (x.localId === it.localId ? { ...x, quantity: q } : x)))
+                    }
+                    onRemove={() => setCart((prev) => prev.filter((x) => x.localId !== it.localId))}
+                  />
+                ))
+              )}
+            </div>
+
+            <TextInput
+              placeholder="Catatan order (opsional)..."
+              value={orderNotes}
+              onChange={(e) => setOrderNotes(e.target.value)}
+            />
+
+            <PriceBreakdown
+              subtotal={preview.subtotal}
+              serviceCharge={preview.svc}
+              tax={preview.tax}
+              total={preview.total}
+              note="Pratinjau lokal — total final dihitung otoritatif oleh backend."
+            />
+
+            <div className="grid grid-cols-1 gap-2 pt-1">
+              <Button
+                loading={submitting}
+                disabled={cart.length === 0}
+                onClick={() => handleSubmitOrder(false)}
+              >
+                <Send className="w-4 h-4" /> Kirim ke Dapur &amp; Bar
+              </Button>
+              {hasPermission('payment.create') && (
+                <Button
+                  variant="success"
+                  loading={submitting}
+                  disabled={cart.length === 0}
+                  onClick={() => handleSubmitOrder(true)}
+                >
+                  <CreditCard className="w-4 h-4" /> Kirim &amp; Bayar Sekarang
+                </Button>
+              )}
+            </div>
+          </Card>
+        </div>
+      </div>
+
+      {/* Modifier Modal */}
+      {modProduct && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-stone-900">{modProduct.name}</h3>
+              <CurrencyText value={modProduct.price} className="text-sm font-semibold text-amber-700" />
+            </div>
+            <div className="space-y-3 max-h-72 overflow-y-auto">
+              {modProduct.modifier_groups.map((grp) => (
+                <div key={grp.id}>
+                  <p className="text-xs font-bold text-stone-700 mb-1.5">
+                    {grp.name} <span className="font-normal text-stone-400">(maks {grp.max_select})</span>
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {grp.options.map((opt) => {
+                      const active = pickedMods.some((m) => m.id === opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => toggleModOption(opt, grp.max_select, grp.options)}
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-amber-600 border-amber-600 text-white'
+                              : 'bg-white border-stone-300 text-stone-700 hover:border-amber-400'
+                          }`}
+                        >
+                          {opt.name}
+                          {parseFloat(opt.price_delta) > 0 && ` (+Rp ${parseFloat(opt.price_delta).toLocaleString('id-ID')})`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+              <FormField label="Catatan Item">
+                <TextInput value={itemNote} onChange={(e) => setItemNote(e.target.value)} placeholder="Contoh: jangan terlalu manis" />
+              </FormField>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setModProduct(null)}>
+                Batal
+              </Button>
+              <Button
+                onClick={() => {
+                  addToCart(modProduct, pickedMods, itemNote.trim());
+                  setModProduct(null);
+                }}
+              >
+                Tambah ke Keranjang
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Checkout Modal */}
+      {activeOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-stone-900">Pembayaran</h3>
+                <p className="text-xs text-stone-500">{activeOrder.order_number}</p>
+              </div>
+              <CurrencyText value={activeOrder.total_amount} className="text-xl font-bold text-amber-700" />
+            </div>
+
+            {!pendingEpay ? (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['CASH', 'QRIS', 'DEBIT_CARD', 'CREDIT_CARD'] as const).map((m) => (
+                    <Button
+                      key={m}
+                      size="sm"
+                      variant={payMethod === m ? 'primary' : 'secondary'}
+                      onClick={() => setPayMethod(m)}
+                    >
+                      {m === 'CASH' ? <Banknote className="w-4 h-4" /> : <QrCode className="w-4 h-4" />}
+                      {m.replace('_', ' ')}
+                    </Button>
+                  ))}
+                </div>
+
+                {payMethod === 'CASH' ? (
+                  <div className="space-y-2">
+                    <FormField label="Nominal Tunai Diterima (IDR)">
+                      <NumberInput value={tendered} onChange={(e) => setTendered(e.target.value)} />
+                    </FormField>
+                    <p className="text-xs text-stone-600">
+                      Kembalian:{' '}
+                      <strong className="text-emerald-700">
+                        <CurrencyText value={Math.max(0, (parseFloat(tendered) || 0) - parseFloat(activeOrder.total_amount))} />
+                      </strong>
+                    </p>
+                    <div className="flex justify-end gap-2 pt-2">
+                      <Button variant="secondary" onClick={() => setActiveOrder(null)}>Bayar Nanti</Button>
+                      <Button variant="success" loading={submitting} onClick={handlePayCash}>
+                        <CheckCircle2 className="w-4 h-4" /> Konfirmasi Tunai
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <NotificationBanner
+                      type="warning"
+                      message="Mode SANDBOX (non-live). Transaksi elektronik menunggu verifikasi webhook."
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button variant="secondary" onClick={() => setActiveOrder(null)}>Bayar Nanti</Button>
+                      <Button loading={submitting} onClick={handleInitiateEpay}>Buat Tagihan {payMethod}</Button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-3">
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs space-y-1">
+                  <Badge tone="amber">SANDBOX · PENDING</Badge>
+                  <p className="font-mono mt-1">Ref: {pendingEpay.provider_ref}</p>
+                  <p className="text-stone-600">{pendingEpay.notice}</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="danger" className="flex-1" loading={submitting} onClick={() => handleSimulateWebhook('FAILED')}>
+                    Simulasi Gagal
+                  </Button>
+                  <Button variant="success" className="flex-1" loading={submitting} onClick={() => handleSimulateWebhook('SUCCEEDED')}>
+                    Simulasi Webhook Sukses
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ReceiptPreviewModal receipt={receipt} onClose={() => setReceipt(null)} />
+    </div>
+  );
+};

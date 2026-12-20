@@ -1,0 +1,241 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { Badge, Button, Card, Checkbox, NumberInput, Select, Spinner, TextInput, statusTone } from '../atoms';
+import { FormField, NotificationBanner } from '../molecules';
+import { apiFetch } from '../../lib/api';
+import { formatDateTime } from '../../lib/format';
+import type { OutletSettings } from '../../types';
+
+// ─── Users & Roles ────────────────────────────────────────────
+export const UsersRolesPage: React.FC = () => {
+  const [users, setUsers] = useState<any[]>([]);
+  const [roles, setRoles] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [username, setUsername] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [password, setPassword] = useState('');
+  const [roleCode, setRoleCode] = useState('CASHIER');
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [u, r] = await Promise.all([apiFetch<any[]>('/users'), apiFetch<any[]>('/roles')]);
+      setUsers(u);
+      setRoles(r);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/users', {
+        method: 'POST',
+        body: JSON.stringify({ username, full_name: fullName, password, role_codes: [roleCode] }),
+      });
+      setUsername('');
+      setFullName('');
+      setPassword('');
+      setNotice({ type: 'success', message: 'User baru dibuat.' });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const toggleActive = async (u: any) => {
+    try {
+      await apiFetch(`/users/${u.id}`, { method: 'PATCH', body: JSON.stringify({ is_active: !u.is_active }) });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  if (loading) return <Spinner />;
+
+  return (
+    <div className="space-y-4">
+      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
+      <Card className="p-4">
+        <h2 className="text-sm font-bold mb-3">Tambah Pengguna Baru</h2>
+        <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+          <FormField label="Username"><TextInput value={username} onChange={(e) => setUsername(e.target.value)} required /></FormField>
+          <FormField label="Nama Lengkap"><TextInput value={fullName} onChange={(e) => setFullName(e.target.value)} required /></FormField>
+          <FormField label="Password"><TextInput type="password" value={password} onChange={(e) => setPassword(e.target.value)} required /></FormField>
+          <FormField label="Role">
+            <Select value={roleCode} onChange={(e) => setRoleCode(e.target.value)}>
+              {roles.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
+            </Select>
+          </FormField>
+          <Button type="submit">Buat User</Button>
+        </form>
+      </Card>
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-stone-50 text-xs text-stone-500 uppercase border-b border-stone-200">
+            <tr>
+              <th className="px-4 py-3 text-left">Username</th>
+              <th className="px-4 py-3 text-left">Nama</th>
+              <th className="px-4 py-3 text-left">Role</th>
+              <th className="px-4 py-3 text-left">Status</th>
+              <th className="px-4 py-3 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100">
+            {users.map((u) => (
+              <tr key={u.id}>
+                <td className="px-4 py-3 font-mono text-xs">{u.username}</td>
+                <td className="px-4 py-3 font-semibold">{u.full_name}</td>
+                <td className="px-4 py-3">{u.roles.map((r: string) => <Badge key={r} tone="blue" className="mr-1">{r}</Badge>)}</td>
+                <td className="px-4 py-3"><Badge tone={u.is_active ? 'green' : 'red'}>{u.is_active ? 'Aktif' : 'Nonaktif'}</Badge></td>
+                <td className="px-4 py-3 text-right">
+                  <Button size="sm" variant="secondary" onClick={() => toggleActive(u)}>
+                    {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+};
+
+// ─── Audit Log ────────────────────────────────────────────────
+export const AuditLogPage: React.FC = () => {
+  const [logs, setLogs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiFetch<any[]>('/audit-logs').then(setLogs).finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <Spinner />;
+
+  return (
+    <Card className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="bg-stone-50 text-xs text-stone-500 uppercase border-b border-stone-200">
+          <tr>
+            <th className="px-4 py-3 text-left">Waktu</th>
+            <th className="px-4 py-3 text-left">Aktor</th>
+            <th className="px-4 py-3 text-left">Aksi</th>
+            <th className="px-4 py-3 text-left">Resource</th>
+            <th className="px-4 py-3 text-left">Outcome</th>
+            <th className="px-4 py-3 text-left">Alasan</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-stone-100">
+          {logs.map((l) => (
+            <tr key={l.id}>
+              <td className="px-4 py-2.5 text-xs text-stone-500 whitespace-nowrap">{formatDateTime(l.created_at)}</td>
+              <td className="px-4 py-2.5 font-mono text-xs">{l.actor_username || '-'}</td>
+              <td className="px-4 py-2.5 font-semibold text-xs">{l.action}</td>
+              <td className="px-4 py-2.5 text-xs text-stone-600">{l.resource_type}</td>
+              <td className="px-4 py-2.5"><Badge tone={statusTone(l.outcome)}>{l.outcome}</Badge></td>
+              <td className="px-4 py-2.5 text-xs text-stone-600">{l.reason || '-'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+};
+
+// ─── Settings ─────────────────────────────────────────────────
+export const SettingsPage: React.FC = () => {
+  const [form, setForm] = useState<OutletSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  useEffect(() => {
+    apiFetch<OutletSettings>('/settings').then(setForm).finally(() => setLoading(false));
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    try {
+      await apiFetch('/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          outlet_name: form.outlet_name,
+          outlet_address: form.outlet_address,
+          outlet_phone: form.outlet_phone,
+          tax_enabled: form.tax_enabled,
+          tax_rate: form.tax_rate,
+          service_charge_enabled: form.service_charge_enabled,
+          service_charge_rate: form.service_charge_rate,
+          stock_deduction_trigger: form.stock_deduction_trigger,
+          negative_stock_policy: form.negative_stock_policy,
+          receipt_footer: form.receipt_footer,
+        }),
+      });
+      setNotice({ type: 'success', message: 'Pengaturan outlet berhasil disimpan.' });
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  if (loading || !form) return <Spinner />;
+
+  return (
+    <form onSubmit={handleSave} className="max-w-2xl space-y-4">
+      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
+      <Card className="p-5 space-y-4">
+        <h2 className="text-sm font-bold text-stone-900">Identitas Outlet</h2>
+        <FormField label="Nama Outlet"><TextInput value={form.outlet_name} onChange={(e) => setForm({ ...form, outlet_name: e.target.value })} /></FormField>
+        <FormField label="Alamat"><TextInput value={form.outlet_address || ''} onChange={(e) => setForm({ ...form, outlet_address: e.target.value })} /></FormField>
+        <FormField label="Telepon"><TextInput value={form.outlet_phone || ''} onChange={(e) => setForm({ ...form, outlet_phone: e.target.value })} /></FormField>
+        <FormField label="Footer Struk"><TextInput value={form.receipt_footer || ''} onChange={(e) => setForm({ ...form, receipt_footer: e.target.value })} /></FormField>
+      </Card>
+
+      <Card className="p-5 space-y-4">
+        <h2 className="text-sm font-bold text-stone-900">Pajak, Service Charge &amp; Inventori (Keputusan PRD §19)</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={form.tax_enabled} onChange={(e) => setForm({ ...form, tax_enabled: e.target.checked })} />
+              <span>Aktifkan PPN</span>
+            </label>
+            <FormField label="Tarif PPN (desimal, contoh 0.11 = 11%)">
+              <NumberInput step="0.01" value={form.tax_rate} onChange={(e) => setForm({ ...form, tax_rate: e.target.value })} />
+            </FormField>
+          </div>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={form.service_charge_enabled} onChange={(e) => setForm({ ...form, service_charge_enabled: e.target.checked })} />
+              <span>Aktifkan Service Charge</span>
+            </label>
+            <FormField label="Tarif Service (contoh 0.05 = 5%)">
+              <NumberInput step="0.01" value={form.service_charge_rate} onChange={(e) => setForm({ ...form, service_charge_rate: e.target.value })} />
+            </FormField>
+          </div>
+          <FormField label="Trigger Potong Stok Resep">
+            <Select value={form.stock_deduction_trigger} onChange={(e) => setForm({ ...form, stock_deduction_trigger: e.target.value as any })}>
+              <option value="PAYMENT_SUCCEEDED">PAYMENT_SUCCEEDED (Saat lunas)</option>
+              <option value="ORDER_SUBMITTED">ORDER_SUBMITTED (Saat order dikirim)</option>
+            </Select>
+          </FormField>
+          <FormField label="Kebijakan Stok Negatif">
+            <Select value={form.negative_stock_policy} onChange={(e) => setForm({ ...form, negative_stock_policy: e.target.value as any })}>
+              <option value="WARN">WARN (Peringatan)</option>
+              <option value="BLOCK">BLOCK (Blokir transaksi)</option>
+              <option value="ALLOW">ALLOW (Izinkan tanpa peringatan)</option>
+            </Select>
+          </FormField>
+        </div>
+        <div className="pt-2">
+          <Badge tone="amber">Mode Payment Provider: {form.payment_provider_mode} (Non-Live Sandbox)</Badge>
+        </div>
+        <div className="flex justify-end">
+          <Button type="submit">Simpan Pengaturan</Button>
+        </div>
+      </Card>
+    </form>
+  );
+};

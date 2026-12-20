@@ -1,0 +1,355 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { Eye, CheckCircle, XCircle, Banknote, QrCode, RefreshCw } from 'lucide-react';
+import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput, statusTone } from '../atoms';
+import { FormField, NotificationBanner, PriceBreakdown } from '../molecules';
+import { ReceiptPreviewModal } from '../organisms';
+import { PageToolbar } from '../templates';
+import { apiFetch } from '../../lib/api';
+import { formatDateTime, newIdempotencyKey } from '../../lib/format';
+import { useAuth } from '../../hooks/useAuth';
+import type { OrderDetail, OrderSummary, ReceiptRecord } from '../../types';
+
+export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal }) => {
+  const { hasPermission } = useAuth();
+  const [orders, setOrders] = useState<OrderSummary[]>([]);
+  const [filterStatus, setFilterStatus] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
+
+  const [payMethod, setPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD' | 'CREDIT_CARD'>('CASH');
+  const [tendered, setTendered] = useState('');
+  const [pendingEpay, setPendingEpay] = useState<any | null>(null);
+  const [discountVal, setDiscountVal] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
+  const [receipt, setReceipt] = useState<ReceiptRecord | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const q = filterStatus ? `?status=${filterStatus}` : '';
+      const rows = await apiFetch<OrderSummary[]>(`/orders${q}`);
+      setOrders(rows);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setLoading(false);
+    }
+  }, [filterStatus]);
+
+  useEffect(() => {
+    load();
+  }, [load, refreshSignal]);
+
+  const openDetail = async (id: string) => {
+    try {
+      const d = await apiFetch<OrderDetail>(`/orders/${id}`);
+      setDetail(d);
+      setTendered(Math.ceil(parseFloat(d.total_amount)).toString());
+      setPendingEpay(null);
+      setDiscountVal('');
+      setDiscountReason('');
+      setCancelReason('');
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handlePayCash = async () => {
+    if (!detail) return;
+    try {
+      const res = await apiFetch('/payments/cash', {
+        method: 'POST',
+        idempotencyKey: newIdempotencyKey('pay'),
+        body: JSON.stringify({ order_id: detail.id, tendered_amount: tendered }),
+      });
+      const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
+      setReceipt(rec);
+      setNotice({ type: 'success', message: `Order ${detail.order_number} lunas! Struk ${res.receipt_number}` });
+      setDetail(null);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleInitiateEpay = async () => {
+    if (!detail) return;
+    try {
+      const res = await apiFetch('/payments/initiate', {
+        method: 'POST',
+        idempotencyKey: newIdempotencyKey('epay'),
+        body: JSON.stringify({ order_id: detail.id, method: payMethod }),
+      });
+      setPendingEpay(res);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleSimulate = async (outcome: 'SUCCEEDED' | 'FAILED') => {
+    if (!pendingEpay || !detail) return;
+    try {
+      const res = await apiFetch(`/payments/${pendingEpay.payment_id}/sandbox-simulate`, {
+        method: 'POST',
+        body: JSON.stringify({ outcome }),
+      });
+      if (outcome === 'SUCCEEDED') {
+        const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
+        setReceipt(rec);
+        setNotice({ type: 'success', message: `Pembayaran sandbox terverifikasi: ${res.receipt_number}` });
+        setDetail(null);
+        setPendingEpay(null);
+        load();
+      } else {
+        setNotice({ type: 'warning', message: 'Simulasi gagal — order tetap UNPAID.' });
+        setPendingEpay(null);
+        openDetail(detail.id);
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleApplyDiscount = async () => {
+    if (!detail) return;
+    try {
+      await apiFetch(`/orders/${detail.id}/discount`, {
+        method: 'PATCH',
+        body: JSON.stringify({ discount_amount: discountVal, reason: discountReason }),
+      });
+      setNotice({ type: 'success', message: 'Diskon diterapkan & dicatat audit.' });
+      openDetail(detail.id);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleCancelOrder = async () => {
+    if (!detail) return;
+    try {
+      await apiFetch(`/orders/${detail.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cancelReason }),
+      });
+      setNotice({ type: 'warning', message: `Order ${detail.order_number} dibatalkan.` });
+      setDetail(null);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleServe = async () => {
+    if (!detail) return;
+    try {
+      await apiFetch(`/orders/${detail.id}/serve`, { method: 'POST' });
+      setNotice({ type: 'success', message: 'Order ditandai sudah disajikan.' });
+      openDetail(detail.id);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  if (loading) return <Spinner />;
+
+  return (
+    <div className="space-y-4">
+      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
+      <PageToolbar
+        description="Status persiapan (KDS/BDS) dan status pembayaran dikelola secara independen."
+        actions={
+          <>
+            <Select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="w-44">
+              <option value="">Semua Status</option>
+              {['DRAFT', 'SUBMITTED', 'IN_PREPARATION', 'READY', 'SERVED', 'COMPLETED', 'CANCELLED'].map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </Select>
+            <Button variant="secondary" size="sm" onClick={load}>
+              <RefreshCw className="w-4 h-4" /> Refresh
+            </Button>
+          </>
+        }
+      />
+
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-stone-50 text-xs text-stone-500 uppercase border-b border-stone-200">
+            <tr>
+              <th className="px-4 py-3 text-left">Order</th>
+              <th className="px-4 py-3 text-left">Tipe / Meja</th>
+              <th className="px-4 py-3 text-left">Status Order</th>
+              <th className="px-4 py-3 text-left">Pembayaran</th>
+              <th className="px-4 py-3 text-right">Total</th>
+              <th className="px-4 py-3 text-left">Waktu</th>
+              <th className="px-4 py-3 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100">
+            {orders.map((o) => (
+              <tr key={o.id} className="hover:bg-stone-50">
+                <td className="px-4 py-3 font-semibold text-stone-900">
+                  {o.order_number}
+                  <div className="text-[11px] font-normal text-stone-500">{o.item_count} item · {o.waiter_name}</div>
+                </td>
+                <td className="px-4 py-3 text-stone-700">
+                  {o.order_type} {o.table_code && <Badge tone="neutral">{o.table_code}</Badge>}
+                </td>
+                <td className="px-4 py-3"><Badge tone={statusTone(o.status)} dot>{o.status}</Badge></td>
+                <td className="px-4 py-3"><Badge tone={statusTone(o.payment_status)} dot>{o.payment_status}</Badge></td>
+                <td className="px-4 py-3 text-right font-semibold"><CurrencyText value={o.total_amount} /></td>
+                <td className="px-4 py-3 text-xs text-stone-500">{formatDateTime(o.created_at)}</td>
+                <td className="px-4 py-3 text-right">
+                  <Button size="sm" variant="secondary" onClick={() => openDetail(o.id)}>
+                    <Eye className="w-3.5 h-3.5" /> Detail
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+
+      {detail && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-stone-200 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-stone-900">{detail.order_number}</h3>
+                <p className="text-xs text-stone-500">
+                  {detail.order_type} {detail.table_code ? `· Meja ${detail.table_code}` : ''} · {detail.waiter_name}
+                </p>
+              </div>
+              <div className="flex gap-1.5">
+                <Badge tone={statusTone(detail.status)}>{detail.status}</Badge>
+                <Badge tone={statusTone(detail.payment_status)}>{detail.payment_status}</Badge>
+              </div>
+            </div>
+
+            <div className="divide-y divide-stone-100 border border-stone-200 rounded-lg">
+              {detail.items.map((it) => (
+                <div key={it.id} className="p-3 flex items-start justify-between text-sm">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{it.quantity}× {it.product_name}</span>
+                      <Badge tone={it.station_code === 'BAR' ? 'amber' : 'blue'}>{it.station_code}</Badge>
+                      <Badge tone={statusTone(it.status)}>{it.status}</Badge>
+                    </div>
+                    {it.modifiers.length > 0 && (
+                      <p className="text-xs text-stone-500">{it.modifiers.map((m) => m.option).join(', ')}</p>
+                    )}
+                    {it.notes && <p className="text-xs italic text-amber-700">{it.notes}</p>}
+                  </div>
+                  <CurrencyText value={it.line_total} className="font-semibold" />
+                </div>
+              ))}
+            </div>
+
+            <PriceBreakdown
+              subtotal={parseFloat(detail.subtotal)}
+              discount={parseFloat(detail.discount_amount)}
+              loyaltyDiscount={parseFloat(detail.loyalty_discount_amount)}
+              serviceCharge={parseFloat(detail.service_charge_amount)}
+              tax={parseFloat(detail.tax_amount)}
+              total={parseFloat(detail.total_amount)}
+            />
+
+            {detail.status === 'READY' && (
+              <Button size="sm" variant="primary" onClick={handleServe}>
+                <CheckCircle className="w-4 h-4" /> Tandai Sudah Disajikan
+              </Button>
+            )}
+
+            {/* Payment Section */}
+            {detail.payment_status !== 'PAID' && detail.status !== 'CANCELLED' && hasPermission('payment.create') && (
+              <Card className="p-4 bg-stone-50 space-y-3">
+                <h4 className="text-sm font-bold text-stone-900">Proses Pembayaran</h4>
+                {!pendingEpay ? (
+                  <>
+                    <div className="flex flex-wrap gap-2">
+                      {(['CASH', 'QRIS', 'DEBIT_CARD', 'CREDIT_CARD'] as const).map((m) => (
+                        <Button
+                          key={m}
+                          size="sm"
+                          variant={payMethod === m ? 'primary' : 'secondary'}
+                          onClick={() => setPayMethod(m)}
+                        >
+                          {m === 'CASH' ? <Banknote className="w-4 h-4" /> : <QrCode className="w-4 h-4" />}
+                          {m.replace('_', ' ')}
+                        </Button>
+                      ))}
+                    </div>
+                    {payMethod === 'CASH' ? (
+                      <div className="flex flex-col sm:flex-row gap-2 items-end">
+                        <div className="flex-1">
+                          <FormField label="Tunai Diterima (IDR)">
+                            <NumberInput value={tendered} onChange={(e) => setTendered(e.target.value)} />
+                          </FormField>
+                        </div>
+                        <Button variant="success" onClick={handlePayCash}>Bayar Tunai</Button>
+                      </div>
+                    ) : (
+                      <Button onClick={handleInitiateEpay}>Buat Tagihan {payMethod} (SANDBOX)</Button>
+                    )}
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs font-mono">SANDBOX Ref: {pendingEpay.provider_ref}</p>
+                    <div className="flex gap-2">
+                      <Button variant="danger" size="sm" onClick={() => handleSimulate('FAILED')}>Simulasi Gagal</Button>
+                      <Button variant="success" size="sm" onClick={() => handleSimulate('SUCCEEDED')}>Simulasi Webhook Sukses</Button>
+                    </div>
+                  </div>
+                )}
+              </Card>
+            )}
+
+            {/* Discount & Cancel */}
+            {detail.payment_status !== 'PAID' && detail.status !== 'CANCELLED' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-stone-200">
+                {hasPermission('order.discount') && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-stone-700">Diskon Order</p>
+                    <NumberInput placeholder="Nominal diskon (IDR)" value={discountVal} onChange={(e) => setDiscountVal(e.target.value)} />
+                    <TextInput placeholder="Alasan diskon" value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} />
+                    <Button size="sm" variant="secondary" onClick={handleApplyDiscount}>Terapkan Diskon</Button>
+                  </div>
+                )}
+                {hasPermission('order.cancel') && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-red-700">Batalkan Order</p>
+                    <TextInput placeholder="Alasan pembatalan (wajib)" value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} />
+                    <Button size="sm" variant="danger" onClick={handleCancelOrder}>
+                      <XCircle className="w-4 h-4" /> Batalkan Order
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+              {detail.receipt_id && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    const r = await apiFetch<ReceiptRecord>(`/receipts/${detail.receipt_id}`);
+                    setReceipt(r);
+                  }}
+                >
+                  Lihat Struk
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setDetail(null)}>Tutup</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ReceiptPreviewModal receipt={receipt} onClose={() => setReceipt(null)} />
+    </div>
+  );
+};

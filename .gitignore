@@ -1,0 +1,24 @@
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# Database backups & dumps
+*.dump
+*.bak
+*.sql.gz
+
+# Rust
+backend/target/
+**/target/
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
