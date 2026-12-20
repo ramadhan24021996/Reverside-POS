@@ -62,6 +62,7 @@ export const WhatsAppIntegrationPage: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify({
           device_id: config.device_id,
+          device_jid: config.device_jid || null,
           enabled: config.enabled,
           allowed_test_recipients: allowed,
           low_stock_recipient: config.low_stock_recipient || null,
@@ -161,15 +162,23 @@ export const WhatsAppIntegrationPage: React.FC = () => {
                   onChange={(e) => setConfig({ ...config, device_id: e.target.value })}
                 />
               </FormField>
-              <FormField label="Nomor Penerima Alert Stok Rendah">
+              <FormField label="Device JID GOWA (pemetaan ACK)">
                 <TextInput
-                  placeholder="62812xxxx"
-                  value={config.low_stock_recipient || ''}
+                  placeholder="628xxx@s.whatsapp.net"
+                  value={config.device_jid || ''}
                   disabled={!canManage}
-                  onChange={(e) => setConfig({ ...config, low_stock_recipient: e.target.value })}
+                  onChange={(e) => setConfig({ ...config, device_jid: e.target.value })}
                 />
               </FormField>
             </div>
+            <FormField label="Nomor Penerima Alert Stok Rendah">
+              <TextInput
+                placeholder="62812xxxx"
+                value={config.low_stock_recipient || ''}
+                disabled={!canManage}
+                onChange={(e) => setConfig({ ...config, low_stock_recipient: e.target.value })}
+              />
+            </FormField>
 
             <FormField label="Whitelist Nomor Uji Sandbox (pisahkan dengan koma)">
               <TextInput

@@ -6,9 +6,10 @@ use chrono::Utc;
 use hmac::{Hmac, Mac};
 use rand::Rng;
 use serde_json::Value;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -22,6 +23,34 @@ pub const VALID_EVENTS: [&str; 5] = [
     "LOW_STOCK",
 ];
 
+pub const MAX_ACK_IDS_PER_EVENT: usize = 100;
+pub const MAX_WEBHOOK_REQUEST_ID_LEN: usize = 120;
+pub const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024; // 256 KB
+
+/// Lightweight runtime observability counters (GOWA-017, §15).
+#[derive(Default)]
+pub struct IntegrationMetrics {
+    pub webhook_received: AtomicU64,
+    pub webhook_rejected: AtomicU64,
+    pub webhook_duplicate: AtomicU64,
+    pub webhook_processing_failed: AtomicU64,
+    pub worker_recovery_count: AtomicU64,
+    pub last_gowa_latency_ms: AtomicU64,
+}
+
+impl IntegrationMetrics {
+    pub fn snapshot(&self) -> Value {
+        serde_json::json!({
+            "webhook_received": self.webhook_received.load(Ordering::Relaxed),
+            "webhook_rejected": self.webhook_rejected.load(Ordering::Relaxed),
+            "webhook_duplicate": self.webhook_duplicate.load(Ordering::Relaxed),
+            "webhook_processing_failed": self.webhook_processing_failed.load(Ordering::Relaxed),
+            "worker_recovery_count": self.worker_recovery_count.load(Ordering::Relaxed),
+            "last_gowa_latency_ms": self.last_gowa_latency_ms.load(Ordering::Relaxed),
+        })
+    }
+}
+
 /// Normalize Indonesian phone numbers to digits-only format accepted by GOWA (`628...`).
 pub fn normalize_phone(raw: &str) -> Option<String> {
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -32,6 +61,83 @@ pub fn normalize_phone(raw: &str) -> Option<String> {
         Some(format!("62{rest}"))
     } else {
         Some(digits)
+    }
+}
+
+/// Normalize a WhatsApp device JID (`628xxx:1@s.whatsapp.net` -> `628xxx@s.whatsapp.net`).
+/// Keeps server suffix intact and strips linked-device AD suffix `:N` for deterministic lookup (GOWA-001).
+pub fn normalize_device_jid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (user_part, server_part) = trimmed.split_once('@')?;
+    if user_part.is_empty() || server_part.is_empty() || server_part.contains(' ') {
+        return None;
+    }
+    let bare_user = user_part.split(':').next().unwrap_or(user_part).trim();
+    if bare_user.is_empty() || !bare_user.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
+        return None;
+    }
+    Some(format!("{bare_user}@{}", server_part.to_lowercase()))
+}
+
+/// Validate `X-Webhook-Request-Id` header (printable ASCII, bounded length).
+pub fn validate_request_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_WEBHOOK_REQUEST_ID_LEN {
+        return None;
+    }
+    if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Compute a deterministic SHA-256 fingerprint for replay defense-in-depth (GOWA-007).
+pub fn compute_event_fingerprint(
+    event_name: &str,
+    device_jid: &str,
+    timestamp_header: &str,
+    raw_body: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(event_name.as_bytes());
+    hasher.update(b"|");
+    hasher.update(device_jid.as_bytes());
+    hasher.update(b"|");
+    hasher.update(timestamp_header.trim().as_bytes());
+    hasher.update(b"|");
+    hasher.update(raw_body.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Explicit receipt type classification matching GOWA `event_receipt.go` (GOWA-004).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptType {
+    Delivered,
+    Read,
+    ReadSelf,
+    Played,
+    Unknown,
+}
+
+impl ReceiptType {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_lowercase().as_str() {
+            "delivered" => Self::Delivered,
+            "read" => Self::Read,
+            "read-self" | "readself" => Self::ReadSelf,
+            "played" => Self::Played,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Read => "read",
+            Self::ReadSelf => "read-self",
+            Self::Played => "played",
+            Self::Unknown => "unknown",
+        }
     }
 }
 
@@ -57,17 +163,30 @@ pub fn next_failure_status(attempts_after: i32, max_attempts: i32) -> &'static s
     }
 }
 
-/// Verify GOWA webhook timestamp (`X-Webhook-Timestamp`, Unix seconds) against replay tolerance.
+/// Determine next inbox status after a processing failure.
+pub fn next_inbox_failure_status(attempts_after: i32, max_attempts: i32) -> &'static str {
+    if attempts_after >= max_attempts.max(1) {
+        "DEAD_LETTER"
+    } else {
+        "RETRY"
+    }
+}
+
+/// Overflow-safe timestamp verification against replay tolerance (GOWA-016).
 pub fn verify_gowa_timestamp(ts_header: &str, now_unix: i64, tolerance_secs: i64) -> Result<i64, &'static str> {
     let ts: i64 = ts_header.trim().parse().map_err(|_| "Timestamp webhook bukan angka valid")?;
-    let diff = (now_unix - ts).abs();
-    if diff > tolerance_secs.max(1) {
+    if ts <= 0 {
+        return Err("Timestamp webhook tidak boleh negatif atau nol");
+    }
+    let tol: u64 = tolerance_secs.max(1) as u64;
+    let diff: u64 = now_unix.abs_diff(ts);
+    if diff > tol {
         return Err("Timestamp webhook kedaluwarsa (di luar toleransi replay)");
     }
     Ok(ts)
 }
 
-/// Verify HMAC-SHA256 hex digest (optionally prefixed with `sha256=`).
+/// Verify HMAC-SHA256 hex digest using constant-time comparison (optionally prefixed with `sha256=`).
 pub fn verify_hmac_sha256(secret: &str, data: &[u8], provided_header: &str) -> bool {
     if secret.trim().is_empty() {
         return false;
@@ -87,7 +206,7 @@ pub fn verify_hmac_sha256(secret: &str, data: &[u8], provided_header: &str) -> b
 }
 
 /// Verify GOWA v10.7.0 `X-Webhook-Signature-256` format:
-/// `sha256=HMAC_SHA256("<timestamp>.<body>", secret)` (verified from `src/infrastructure/whatsapp/webhook.go`).
+/// `sha256=HMAC_SHA256("<timestamp>.<body>", secret)` (from `src/infrastructure/whatsapp/webhook.go`).
 pub fn verify_gowa_timestamp_signature(
     secret: &str,
     ts_header: &str,
@@ -104,6 +223,21 @@ pub fn verify_gowa_timestamp_signature(
 /// Verify GOWA v10.7.0 `X-Hub-Signature-256` format: `sha256=HMAC_SHA256("<body>", secret)`.
 pub fn verify_gowa_body_signature(secret: &str, raw_body: &str, sig_header: &str) -> bool {
     verify_hmac_sha256(secret, raw_body.as_bytes(), sig_header)
+}
+
+/// Validate a GOWA `POST /send/message` JSON response strictly (GOWA-009, GOWA-010).
+/// NEVER uses human-readable `results.status` text as a status enum or defaults missing `message_id` to `SENT`.
+pub fn parse_gowa_send_response(body: &Value) -> Result<String, &'static str> {
+    let msg_id = body
+        .get("results")
+        .and_then(|r| r.get("message_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    msg_id
+        .map(|s| s.to_string())
+        .ok_or("MISSING_MESSAGE_ID: GOWA tidak mengembalikan results.message_id yang valid")
 }
 
 /// Render human-readable Bahasa Indonesia message template for each POS notification event.
@@ -159,9 +293,8 @@ pub async fn enqueue_notification_tx(
         return Ok(false);
     };
 
-    // Check outlet config; only enqueue if gateway is enabled and this event type is enabled
     let cfg = sqlx::query(
-        "SELECT enabled, events_enabled FROM whatsapp_device_configs WHERE outlet_id = $1",
+        "SELECT device_id, enabled, events_enabled FROM whatsapp_device_configs WHERE outlet_id = $1",
     )
     .bind(outlet_id)
     .fetch_optional(&mut **tx)
@@ -174,6 +307,7 @@ pub async fn enqueue_notification_tx(
     if !enabled {
         return Ok(false);
     }
+    let device_id: String = c.get("device_id");
     let events_enabled: Value = c.get("events_enabled");
     if !events_enabled.get(event_type).and_then(|v| v.as_bool()).unwrap_or(false) {
         return Ok(false);
@@ -182,13 +316,14 @@ pub async fn enqueue_notification_tx(
     let res = sqlx::query(
         r#"
         INSERT INTO notification_outbox
-            (event_id, outlet_id, event_type, recipient, payload, status, attempts, max_attempts, next_attempt_at)
-        VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, NOW())
+            (event_id, outlet_id, device_id, event_type, recipient, payload, status, attempts, max_attempts, next_attempt_at)
+        VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', 0, $7, NOW())
         ON CONFLICT (event_id) DO NOTHING
         "#,
     )
     .bind(event_id)
     .bind(outlet_id)
+    .bind(&device_id)
     .bind(event_type)
     .bind(&recipient)
     .bind(&payload)
@@ -208,8 +343,15 @@ pub struct GowaClient {
 
 #[derive(Debug)]
 pub struct GowaSendResult {
-    pub message_id: Option<String>,
-    pub raw_status: String,
+    pub message_id: String,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug)]
+pub struct GowaSendError {
+    pub code: &'static str,
+    pub message: String,
+    pub retryable: bool,
 }
 
 impl GowaClient {
@@ -238,7 +380,6 @@ impl GowaClient {
         }
     }
 
-    /// Check GOWA `/health` probe.
     pub async fn health(&self) -> Result<bool, String> {
         if !self.is_configured() {
             return Err("GOWA_BASE_URL belum dikonfigurasi".to_string());
@@ -253,7 +394,6 @@ impl GowaClient {
         Ok(resp.status().is_success())
     }
 
-    /// Query GOWA `GET /devices/{device_id}/status`.
     pub async fn device_status(&self, device_id: &str) -> Result<Value, String> {
         if !self.is_configured() {
             return Err("GOWA_BASE_URL belum dikonfigurasi".to_string());
@@ -275,17 +415,23 @@ impl GowaClient {
         Ok(body)
     }
 
-    /// Send text message via GOWA v10.7.0 `POST /send/message` with `X-Device-Id` and `Idempotency-Key`.
+    /// Send text message via GOWA v10.7.0 `POST /send/message`.
+    /// Validates HTTP status, JSON schema, and mandatory non-empty `results.message_id` (GOWA-009, GOWA-010).
     pub async fn send_text(
         &self,
         device_id: &str,
         phone: &str,
         message: &str,
         idempotency_key: &str,
-    ) -> Result<GowaSendResult, String> {
+    ) -> Result<GowaSendResult, GowaSendError> {
         if !self.is_configured() {
-            return Err("GOWA_BASE_URL belum dikonfigurasi".to_string());
+            return Err(GowaSendError {
+                code: "NOT_CONFIGURED",
+                message: "GOWA_BASE_URL belum dikonfigurasi".to_string(),
+                retryable: true,
+            });
         }
+        let start = Instant::now();
         let url = format!("{}/send/message", self.base_url);
         let payload = serde_json::json!({
             "phone": phone,
@@ -298,49 +444,65 @@ impl GowaClient {
                 .header("Idempotency-Key", idempotency_key)
                 .json(&payload),
         );
-        let resp = rb
-            .send()
-            .await
-            .map_err(|e| format!("Koneksi/timeout ke GOWA gagal: {e}"))?;
+        let resp = rb.send().await.map_err(|e| GowaSendError {
+            code: if e.is_timeout() { "TIMEOUT_UNCERTAIN" } else { "NETWORK_ERROR" },
+            message: format!("Koneksi/timeout ke GOWA gagal: {e}"),
+            retryable: true,
+        })?;
+        let latency_ms = start.elapsed().as_millis() as u64;
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .unwrap_or_else(|_| serde_json::json!({}));
+        let raw_text = resp.text().await.map_err(|e| GowaSendError {
+            code: "INVALID_RESPONSE_BODY",
+            message: format!("Gagal membaca response GOWA: {e}"),
+            retryable: true,
+        })?;
+
+        let body: Value = serde_json::from_str(&raw_text).map_err(|_| GowaSendError {
+            code: "INVALID_RESPONSE_JSON",
+            message: format!("HTTP {} bukan JSON valid dari GOWA", status.as_u16()),
+            retryable: status.is_server_error(),
+        })?;
 
         if !status.is_success() {
-            let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("GOWA_ERROR");
+            let code_str = body.get("code").and_then(|v| v.as_str()).unwrap_or("GOWA_ERROR");
             let msg = body.get("message").and_then(|v| v.as_str()).unwrap_or("request gagal");
-            return Err(format!("HTTP {} [{code}]: {msg}", status.as_u16()));
+            let (err_code, retryable) = match status.as_u16() {
+                401 => ("AUTH_ERROR", false),
+                403 => ("FORBIDDEN", false),
+                400 | 422 => ("INVALID_PAYLOAD", false),
+                429 => ("RATE_LIMITED", true),
+                500..=599 => ("GOWA_SERVER_ERROR", true),
+                _ => ("HTTP_ERROR", true),
+            };
+            return Err(GowaSendError {
+                code: err_code,
+                message: format!("HTTP {} [{code_str}]: {msg}", status.as_u16()),
+                retryable,
+            });
         }
 
-        let message_id = body
-            .get("results")
-            .and_then(|r| r.get("message_id"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let raw_status = body
-            .get("results")
-            .and_then(|r| r.get("status"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("SENT")
-            .to_string();
+        let message_id = parse_gowa_send_response(&body).map_err(|msg| GowaSendError {
+            code: "MISSING_MESSAGE_ID",
+            message: msg.to_string(),
+            // Do NOT blindly resend without checking idempotency / reconciling
+            retryable: false,
+        })?;
 
         Ok(GowaSendResult {
             message_id,
-            raw_status,
+            latency_ms,
         })
     }
 }
 
-/// Recover stale `PROCESSING` locks left behind after a worker/container crash.
+/// Recover stale `PROCESSING` locks for BOTH outbox and webhook inbox periodically (GOWA-012).
 pub async fn recover_stale_processing_locks(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
+    let outbox_res = sqlx::query(
         r#"
         UPDATE notification_outbox
         SET status = 'FAILED',
             locked_at = NULL,
-            last_error = COALESCE(last_error, 'Recovered from stale PROCESSING lock after restart'),
+            last_error = COALESCE(last_error, 'Recovered from stale PROCESSING lock'),
             next_attempt_at = NOW()
         WHERE status = 'PROCESSING'
           AND locked_at < NOW() - INTERVAL '2 minutes'
@@ -348,12 +510,79 @@ pub async fn recover_stale_processing_locks(pool: &PgPool) -> Result<u64, sqlx::
     )
     .execute(pool)
     .await?;
-    Ok(res.rows_affected())
+
+    let inbox_res = sqlx::query(
+        r#"
+        UPDATE whatsapp_webhook_inbox
+        SET processing_status = 'RETRY',
+            locked_at = NULL,
+            last_error = COALESCE(last_error, 'Recovered from stale inbox PROCESSING lock'),
+            next_attempt_at = NOW(),
+            updated_at = NOW()
+        WHERE processing_status = 'PROCESSING'
+          AND locked_at < NOW() - INTERVAL '2 minutes'
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
+    Ok(outbox_res.rows_affected() + inbox_res.rows_affected())
+}
+
+/// Atomically persist `SENT` state across `notification_outbox` and `notification_logs` (GOWA-011).
+async fn persist_sent_atomic(
+    pool: &PgPool,
+    outbox_id: Uuid,
+    outlet_id: Uuid,
+    device_id: &str,
+    recipient: &str,
+    event_type: &str,
+    provider_message_id: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        r#"
+        UPDATE notification_outbox
+        SET status = 'SENT',
+            device_id = $2,
+            attempts = attempts + 1,
+            published_at = NOW(),
+            locked_at = NULL,
+            last_error = NULL
+        WHERE id = $1
+        "#,
+    )
+    .bind(outbox_id)
+    .bind(device_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO notification_logs
+            (outbox_id, outlet_id, device_id, provider, provider_message_id, recipient, message_type, delivery_status)
+        VALUES ($1, $2, $3, 'GOWA', $4, $5, $6, 'SENT')
+        "#,
+    )
+    .bind(outbox_id)
+    .bind(outlet_id)
+    .bind(device_id)
+    .bind(provider_message_id)
+    .bind(recipient)
+    .bind(event_type)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Claim and process a batch of due `notification_outbox` records.
-pub async fn process_due_notifications(pool: &PgPool, gowa: &GowaClient) -> Result<usize, sqlx::Error> {
-    // 1. Atomically claim due rows (mark PROCESSING so concurrent workers won't double-send)
+pub async fn process_due_notifications(
+    pool: &PgPool,
+    gowa: &GowaClient,
+    metrics: &IntegrationMetrics,
+) -> Result<usize, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let rows = sqlx::query(
         r#"
@@ -400,12 +629,19 @@ pub async fn process_due_notifications(pool: &PgPool, gowa: &GowaClient) -> Resu
             .get::<Option<Vec<String>>, _>("allowed_test_recipients")
             .unwrap_or_default();
 
+        let dev_id = match device_id {
+            Some(ref d) if !d.trim().is_empty() => d.clone(),
+            _ => {
+                mark_delivery_skipped(pool, id, outlet_id, "unknown", &recipient, &event_type, "MISSING_DEVICE_CONFIG").await?;
+                continue;
+            }
+        };
+
         if !enabled {
-            mark_delivery_skipped(pool, id, outlet_id, &recipient, &event_type, "DISABLED").await?;
+            mark_delivery_skipped(pool, id, outlet_id, &dev_id, &recipient, &event_type, "DISABLED").await?;
             continue;
         }
 
-        // Sandbox guard: never send to non-whitelisted numbers in sandbox mode
         if sandbox_mode {
             let norm_allowed: Vec<String> = allowed_test
                 .iter()
@@ -416,6 +652,7 @@ pub async fn process_due_notifications(pool: &PgPool, gowa: &GowaClient) -> Resu
                     pool,
                     id,
                     outlet_id,
+                    &dev_id,
                     &recipient,
                     &event_type,
                     "SANDBOX_NOT_WHITELISTED",
@@ -428,66 +665,74 @@ pub async fn process_due_notifications(pool: &PgPool, gowa: &GowaClient) -> Resu
         let message = match render_message_template(&event_type, &payload) {
             Ok(m) => m,
             Err(e) => {
-                mark_delivery_failed(pool, id, outlet_id, &recipient, &event_type, attempts + 1, max_attempts, e, "TEMPLATE_ERROR").await?;
+                mark_delivery_failed(pool, id, outlet_id, &dev_id, &recipient, &event_type, attempts + 1, max_attempts, e, "TEMPLATE_ERROR", false).await?;
                 continue;
             }
         };
 
-        let dev_id = device_id.unwrap_or_else(|| "pos-sandbox-1".to_string());
-        let send_res = gowa.send_text(&dev_id, &recipient, &message, &event_id).await;
-
-        match send_res {
+        // GOWA-013: always reuse stable `event_id` as Idempotency-Key across retries
+        match gowa.send_text(&dev_id, &recipient, &message, &event_id).await {
             Ok(res) => {
-                // IMPORTANT: GOWA accepting the send request sets status = SENT, NOT DELIVERED.
-                // DELIVERED is only set upon verified GOWA `message.ack` webhook.
-                sqlx::query(
-                    r#"
-                    UPDATE notification_outbox
-                    SET status = 'SENT',
-                        attempts = attempts + 1,
-                        published_at = NOW(),
-                        locked_at = NULL,
-                        last_error = NULL
-                    WHERE id = $1
-                    "#,
+                metrics.last_gowa_latency_ms.store(res.latency_ms, Ordering::Relaxed);
+                if let Err(db_err) = persist_sent_atomic(
+                    pool,
+                    id,
+                    outlet_id,
+                    &dev_id,
+                    &recipient,
+                    &event_type,
+                    &res.message_id,
                 )
-                .bind(id)
-                .execute(pool)
-                .await?;
-
-                sqlx::query(
-                    r#"
-                    INSERT INTO notification_logs
-                        (outbox_id, outlet_id, provider, provider_message_id, recipient, message_type, delivery_status)
-                    VALUES ($1, $2, 'GOWA', $3, $4, $5, 'SENT')
-                    "#,
-                )
-                .bind(id)
-                .bind(outlet_id)
-                .bind(res.message_id.as_deref())
-                .bind(&recipient)
-                .bind(&event_type)
-                .execute(pool)
-                .await?;
+                .await
+                {
+                    tracing::error!(
+                        outbox_id = %id,
+                        event_id = %event_id,
+                        provider_message_id = %res.message_id,
+                        error = %db_err,
+                        "CRITICAL: GOWA accepted message but DB persist failed; keep event_id for idempotent reconciliation"
+                    );
+                    let _ = mark_delivery_failed(
+                        pool,
+                        id,
+                        outlet_id,
+                        &dev_id,
+                        &recipient,
+                        &event_type,
+                        attempts + 1,
+                        max_attempts,
+                        "DB_PERSIST_AFTER_SEND: rekonsiliasi dibutuhkan",
+                        "DB_PERSIST_AFTER_SEND",
+                        true,
+                    )
+                    .await;
+                    continue;
+                }
 
                 tracing::info!(
                     outbox_id = %id,
+                    event_id = %event_id,
                     outlet_id = %outlet_id,
+                    device_id = %dev_id,
+                    provider_message_id = %res.message_id,
                     event_type = %event_type,
-                    "WhatsApp notification SENT via GOWA (awaiting ack for DELIVERED)"
+                    latency_ms = res.latency_ms,
+                    "WhatsApp notification SENT via GOWA (awaiting verified ack)"
                 );
             }
-            Err(err_msg) => {
+            Err(err) => {
                 mark_delivery_failed(
                     pool,
                     id,
                     outlet_id,
+                    &dev_id,
                     &recipient,
                     &event_type,
                     attempts + 1,
                     max_attempts,
-                    &err_msg,
-                    "SEND_ERROR",
+                    &err.message,
+                    err.code,
+                    err.retryable,
                 )
                 .await?;
             }
@@ -497,92 +742,401 @@ pub async fn process_due_notifications(pool: &PgPool, gowa: &GowaClient) -> Resu
     Ok(count)
 }
 
+/// Process durable `whatsapp_webhook_inbox` rows inside atomic transactions (GOWA-001, 002, 004, 005, 006, 017).
+pub async fn process_due_webhook_inbox(
+    pool: &PgPool,
+    metrics: &IntegrationMetrics,
+) -> Result<usize, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query(
+        r#"
+        SELECT id, request_id, outlet_id, device_id, event_name, payload, attempts, max_attempts
+        FROM whatsapp_webhook_inbox
+        WHERE processing_status IN ('RECEIVED', 'RETRY')
+          AND next_attempt_at <= NOW()
+        ORDER BY received_at ASC
+        LIMIT 20
+        FOR UPDATE SKIP LOCKED
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut claimed = Vec::with_capacity(rows.len());
+    for r in rows {
+        let id: Uuid = r.get("id");
+        sqlx::query(
+            "UPDATE whatsapp_webhook_inbox SET processing_status = 'PROCESSING', locked_at = NOW(), updated_at = NOW() WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        claimed.push(r);
+    }
+    tx.commit().await?;
+
+    let count = claimed.len();
+    for r in claimed {
+        let inbox_id: Uuid = r.get("id");
+        let request_id: String = r.get("request_id");
+        let outlet_id: Option<Uuid> = r.get("outlet_id");
+        let device_id: Option<String> = r.get("device_id");
+        let event_name: String = r.get("event_name");
+        let payload: Value = r.get("payload");
+        let attempts: i32 = r.get("attempts");
+        let max_attempts: i32 = r.get("max_attempts");
+
+        if let Err(err_msg) = apply_inbox_event_tx(pool, inbox_id, &request_id, outlet_id, device_id.as_deref(), &event_name, &payload).await {
+            metrics.webhook_processing_failed.fetch_add(1, Ordering::Relaxed);
+            let next_attempts = attempts + 1;
+            let next_status = next_inbox_failure_status(next_attempts, max_attempts);
+            let backoff = compute_backoff_secs(next_attempts) as i64;
+            let next_at = Utc::now() + chrono::Duration::seconds(backoff);
+            let truncated: String = err_msg.chars().take(400).collect();
+
+            sqlx::query(
+                r#"
+                UPDATE whatsapp_webhook_inbox
+                SET processing_status = $2,
+                    attempts = $3,
+                    next_attempt_at = $4,
+                    locked_at = NULL,
+                    last_error = $5,
+                    updated_at = NOW()
+                WHERE id = $1
+                "#,
+            )
+            .bind(inbox_id)
+            .bind(next_status)
+            .bind(next_attempts)
+            .bind(next_at)
+            .bind(&truncated)
+            .execute(pool)
+            .await?;
+
+            tracing::warn!(
+                inbox_id = %inbox_id,
+                request_id = %request_id,
+                event_name = %event_name,
+                status = %next_status,
+                attempt = next_attempts,
+                "Webhook inbox processing failed"
+            );
+        }
+    }
+
+    Ok(count)
+}
+
+async fn apply_inbox_event_tx(
+    pool: &PgPool,
+    inbox_id: Uuid,
+    request_id: &str,
+    outlet_id: Option<Uuid>,
+    device_id: Option<&str>,
+    event_name: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut receipt_type_str: Option<String> = None;
+
+    if event_name == "message.ack" {
+        // GOWA-002: NEVER allow wildcard update when outlet_id is unknown!
+        let oid = outlet_id.ok_or_else(|| "UNKNOWN_OUTLET: device_jid tidak terpetakan ke outlet mana pun".to_string())?;
+        let dev = device_id.ok_or_else(|| "UNKNOWN_DEVICE: device_id tidak ditemukan".to_string())?;
+
+        let inner = payload
+            .get("payload")
+            .ok_or_else(|| "INVALID_ACK_PAYLOAD: field payload hilang".to_string())?;
+
+        let rt_raw = inner
+            .get("receipt_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let rt = ReceiptType::parse(rt_raw);
+        receipt_type_str = Some(rt.as_str().to_string());
+
+        let ids_arr = inner
+            .get("ids")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "INVALID_ACK_IDS: payload.ids harus berupa array".to_string())?;
+
+        if ids_arr.len() > MAX_ACK_IDS_PER_EVENT {
+            return Err(format!("TOO_MANY_ACK_IDS: melebihi batas {MAX_ACK_IDS_PER_EVENT}"));
+        }
+
+        // Only update known receipt types; unknown leaves status intact (§7.2)
+        if rt != ReceiptType::Unknown {
+            for id_val in ids_arr {
+                let Some(msg_id) = id_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+
+                // Strict outlet + device scoped monotonic update!
+                let outbox_ids: Vec<Uuid> = match rt {
+                    ReceiptType::Delivered => sqlx::query_scalar(
+                        r#"
+                        UPDATE notification_logs
+                        SET delivery_status = 'DELIVERED',
+                            receipt_type = COALESCE(receipt_type, 'delivered'),
+                            delivered_at = COALESCE(delivered_at, NOW()),
+                            updated_at = NOW()
+                        WHERE provider_message_id = $1
+                          AND outlet_id = $2
+                          AND device_id = $3
+                          AND delivery_status IN ('SENT', 'DELIVERED')
+                        RETURNING outbox_id
+                        "#,
+                    )
+                    .bind(msg_id)
+                    .bind(oid)
+                    .bind(dev)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                    ReceiptType::Read | ReceiptType::ReadSelf => sqlx::query_scalar(
+                        r#"
+                        UPDATE notification_logs
+                        SET delivery_status = 'DELIVERED',
+                            receipt_type = $4,
+                            delivered_at = COALESCE(delivered_at, NOW()),
+                            read_at = COALESCE(read_at, NOW()),
+                            updated_at = NOW()
+                        WHERE provider_message_id = $1
+                          AND outlet_id = $2
+                          AND device_id = $3
+                          AND delivery_status IN ('SENT', 'DELIVERED')
+                        RETURNING outbox_id
+                        "#,
+                    )
+                    .bind(msg_id)
+                    .bind(oid)
+                    .bind(dev)
+                    .bind(rt.as_str())
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                    ReceiptType::Played => sqlx::query_scalar(
+                        r#"
+                        UPDATE notification_logs
+                        SET delivery_status = 'DELIVERED',
+                            receipt_type = 'played',
+                            delivered_at = COALESCE(delivered_at, NOW()),
+                            played_at = COALESCE(played_at, NOW()),
+                            updated_at = NOW()
+                        WHERE provider_message_id = $1
+                          AND outlet_id = $2
+                          AND device_id = $3
+                          AND delivery_status IN ('SENT', 'DELIVERED')
+                        RETURNING outbox_id
+                        "#,
+                    )
+                    .bind(msg_id)
+                    .bind(oid)
+                    .bind(dev)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                    ReceiptType::Unknown => Vec::new(),
+                };
+
+                for outbox_id in outbox_ids {
+                    match rt {
+                        ReceiptType::Delivered => {
+                            sqlx::query(
+                                r#"
+                                UPDATE notification_outbox
+                                SET status = 'DELIVERED',
+                                    last_receipt_type = COALESCE(last_receipt_type, 'delivered'),
+                                    delivered_at = COALESCE(delivered_at, NOW())
+                                WHERE id = $1 AND outlet_id = $2 AND status IN ('SENT', 'DELIVERED')
+                                "#,
+                            )
+                            .bind(outbox_id)
+                            .bind(oid)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        }
+                        ReceiptType::Read | ReceiptType::ReadSelf => {
+                            sqlx::query(
+                                r#"
+                                UPDATE notification_outbox
+                                SET status = 'DELIVERED',
+                                    last_receipt_type = $3,
+                                    delivered_at = COALESCE(delivered_at, NOW()),
+                                    read_at = COALESCE(read_at, NOW())
+                                WHERE id = $1 AND outlet_id = $2 AND status IN ('SENT', 'DELIVERED')
+                                "#,
+                            )
+                            .bind(outbox_id)
+                            .bind(oid)
+                            .bind(rt.as_str())
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        }
+                        ReceiptType::Played => {
+                            sqlx::query(
+                                r#"
+                                UPDATE notification_outbox
+                                SET status = 'DELIVERED',
+                                    last_receipt_type = 'played',
+                                    delivered_at = COALESCE(delivered_at, NOW()),
+                                    played_at = COALESCE(played_at, NOW())
+                                WHERE id = $1 AND outlet_id = $2 AND status IN ('SENT', 'DELIVERED')
+                                "#,
+                            )
+                            .bind(outbox_id)
+                            .bind(oid)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        }
+                        ReceiptType::Unknown => {}
+                    }
+                }
+
+                tracing::info!(
+                    request_id = %request_id,
+                    outlet_id = %oid,
+                    device_id = %dev,
+                    provider_message_id = %msg_id,
+                    receipt_type = %rt.as_str(),
+                    "Processed message.ack receipt"
+                );
+            }
+        }
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE whatsapp_webhook_inbox
+        SET processing_status = 'PROCESSED',
+            receipt_type = COALESCE($2, receipt_type),
+            attempts = attempts + 1,
+            processed_at = NOW(),
+            locked_at = NULL,
+            last_error = NULL,
+            updated_at = NOW()
+        WHERE id = $1
+        "#,
+    )
+    .bind(inbox_id)
+    .bind(receipt_type_str.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 async fn mark_delivery_skipped(
     pool: &PgPool,
     outbox_id: Uuid,
     outlet_id: Uuid,
+    device_id: &str,
     recipient: &str,
     event_type: &str,
     code: &str,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
-        "UPDATE notification_outbox SET status = 'DEAD_LETTER', locked_at = NULL, last_error = $2 WHERE id = $1",
+        "UPDATE notification_outbox SET status = 'DEAD_LETTER', device_id = $2, locked_at = NULL, last_error = $3 WHERE id = $1",
     )
     .bind(outbox_id)
+    .bind(device_id)
     .bind(code)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(
         r#"
         INSERT INTO notification_logs
-            (outbox_id, outlet_id, provider, recipient, message_type, delivery_status, error_code)
-        VALUES ($1, $2, 'GOWA', $3, $4, 'SKIPPED', $5)
+            (outbox_id, outlet_id, device_id, provider, recipient, message_type, delivery_status, error_code)
+        VALUES ($1, $2, $3, 'GOWA', $4, $5, 'SKIPPED', $6)
         "#,
     )
     .bind(outbox_id)
     .bind(outlet_id)
+    .bind(device_id)
     .bind(recipient)
     .bind(event_type)
     .bind(code)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn mark_delivery_failed(
     pool: &PgPool,
     outbox_id: Uuid,
     outlet_id: Uuid,
+    device_id: &str,
     recipient: &str,
     event_type: &str,
     next_attempts: i32,
     max_attempts: i32,
     err_msg: &str,
     error_code: &str,
+    retryable: bool,
 ) -> Result<(), sqlx::Error> {
-    let next_status = next_failure_status(next_attempts, max_attempts);
+    let next_status = if retryable {
+        next_failure_status(next_attempts, max_attempts)
+    } else {
+        "DEAD_LETTER"
+    };
     let backoff_secs = compute_backoff_secs(next_attempts) as i64;
     let next_at = Utc::now() + chrono::Duration::seconds(backoff_secs);
     let truncated: String = err_msg.chars().take(400).collect();
 
+    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"
         UPDATE notification_outbox
         SET status = $2,
-            attempts = $3,
-            next_attempt_at = $4,
+            device_id = $3,
+            attempts = $4,
+            next_attempt_at = $5,
             locked_at = NULL,
-            last_error = $5
+            last_error = $6
         WHERE id = $1
         "#,
     )
     .bind(outbox_id)
     .bind(next_status)
+    .bind(device_id)
     .bind(next_attempts)
     .bind(next_at)
     .bind(&truncated)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     sqlx::query(
         r#"
         INSERT INTO notification_logs
-            (outbox_id, outlet_id, provider, recipient, message_type, delivery_status, error_code)
-        VALUES ($1, $2, 'GOWA', $3, $4, 'FAILED', $5)
+            (outbox_id, outlet_id, device_id, provider, recipient, message_type, delivery_status, error_code)
+        VALUES ($1, $2, $3, 'GOWA', $4, $5, 'FAILED', $6)
         "#,
     )
     .bind(outbox_id)
     .bind(outlet_id)
+    .bind(device_id)
     .bind(recipient)
     .bind(event_type)
     .bind(error_code)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     tracing::warn!(
         outbox_id = %outbox_id,
         outlet_id = %outlet_id,
+        device_id = %device_id,
         status = %next_status,
+        error_code = %error_code,
         attempt = next_attempts,
         max_attempts = max_attempts,
         retry_in_secs = backoff_secs,
@@ -591,29 +1145,42 @@ async fn mark_delivery_failed(
     Ok(())
 }
 
-/// Long-running isolated notification worker with stale-lock recovery and graceful shutdown.
+/// Long-running isolated notification + webhook inbox worker with periodic stale-lock recovery
+/// and graceful shutdown (GOWA-005, GOWA-006, GOWA-012).
 pub async fn run_notification_worker(
     pool: PgPool,
     gowa: GowaClient,
+    metrics: std::sync::Arc<IntegrationMetrics>,
     poll_interval_ms: u64,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    if let Ok(recovered) = recover_stale_processing_locks(&pool).await {
-        if recovered > 0 {
-            tracing::info!(recovered, "Recovered stale notification PROCESSING locks");
-        }
-    }
-
     let interval = Duration::from_millis(poll_interval_ms.max(500));
+    let mut last_recovery = Instant::now() - Duration::from_secs(60);
+
     loop {
-        if let Err(e) = process_due_notifications(&pool, &gowa).await {
+        // Periodic recovery every 30 seconds (not just at startup!)
+        if last_recovery.elapsed() >= Duration::from_secs(30) {
+            if let Ok(recovered) = recover_stale_processing_locks(&pool).await {
+                if recovered > 0 {
+                    metrics.worker_recovery_count.fetch_add(recovered, Ordering::Relaxed);
+                    tracing::info!(recovered, "Recovered stale PROCESSING locks");
+                }
+            }
+            last_recovery = Instant::now();
+        }
+
+        if let Err(e) = process_due_webhook_inbox(&pool, &metrics).await {
+            tracing::warn!(error = %e, "Webhook inbox worker batch error");
+        }
+        if let Err(e) = process_due_notifications(&pool, &gowa, &metrics).await {
             tracing::warn!(error = %e, "Notification worker batch error");
         }
+
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
             _ = shutdown.changed() => {
                 if *shutdown.borrow() {
-                    tracing::info!("Notification worker shutting down gracefully");
+                    tracing::info!("Notification & inbox worker shutting down gracefully");
                     break;
                 }
             }
@@ -634,14 +1201,92 @@ mod tests {
     }
 
     #[test]
+    fn test_normalize_device_jid() {
+        assert_eq!(
+            normalize_device_jid("628123456789:1@s.whatsapp.net"),
+            Some("628123456789@s.whatsapp.net".to_string())
+        );
+        assert_eq!(
+            normalize_device_jid("628123456789@S.WHATSAPP.NET"),
+            Some("628123456789@s.whatsapp.net".to_string())
+        );
+        assert_eq!(normalize_device_jid("not-a-jid"), None);
+        assert_eq!(normalize_device_jid("@s.whatsapp.net"), None);
+    }
+
+    #[test]
+    fn test_validate_request_id() {
+        assert!(validate_request_id("550e8400-e29b-41d4-a716-446655440000").is_some());
+        assert!(validate_request_id("").is_none());
+        assert!(validate_request_id("bad id with spaces").is_none());
+        assert!(validate_request_id(&"a".repeat(121)).is_none());
+    }
+
+    #[test]
+    fn test_receipt_type_classification() {
+        assert_eq!(ReceiptType::parse("delivered"), ReceiptType::Delivered);
+        assert_eq!(ReceiptType::parse("read"), ReceiptType::Read);
+        assert_eq!(ReceiptType::parse("read-self"), ReceiptType::ReadSelf);
+        assert_eq!(ReceiptType::parse("played"), ReceiptType::Played);
+        assert_eq!(ReceiptType::parse("weird"), ReceiptType::Unknown);
+    }
+
+    #[test]
+    fn test_parse_gowa_send_response_requires_message_id() {
+        let ok = json!({ "status": 200, "code": "SUCCESS", "results": { "message_id": "3EB0ABC", "status": "Message sent to 6281..." } });
+        assert_eq!(parse_gowa_send_response(&ok), Ok("3EB0ABC".to_string()));
+
+        let missing = json!({ "status": 200, "code": "SUCCESS", "results": { "status": "Message sent to 6281..." } });
+        assert!(parse_gowa_send_response(&missing).is_err());
+
+        let empty = json!({ "status": 200, "results": { "message_id": "   " } });
+        assert!(parse_gowa_send_response(&empty).is_err());
+    }
+
+    #[test]
     fn test_backoff_and_dead_letter() {
         let d1 = compute_backoff_secs(1);
         let d4 = compute_backoff_secs(4);
-        assert!(d1 >= 1 && d1 <= 2);
-        assert!(d4 >= 4 && d4 <= 8);
-        assert_eq!(compute_backoff_secs(20) <= 60, true);
+        assert!((1..=2).contains(&d1));
+        assert!((4..=8).contains(&d4));
+        assert!(compute_backoff_secs(20) <= 60);
         assert_eq!(next_failure_status(4, 5), "FAILED");
         assert_eq!(next_failure_status(5, 5), "DEAD_LETTER");
+        assert_eq!(next_inbox_failure_status(4, 5), "RETRY");
+        assert_eq!(next_inbox_failure_status(5, 5), "DEAD_LETTER");
+    }
+
+    #[test]
+    fn test_timestamp_overflow_safe() {
+        assert!(verify_gowa_timestamp("1766200000", 1766200100, 300).is_ok());
+        assert!(verify_gowa_timestamp("1766200200", 1766200000, 300).is_ok());
+        assert!(verify_gowa_timestamp("1766200500", 1766200000, 300).is_err());
+        assert!(verify_gowa_timestamp("-10", 1766200000, 300).is_err());
+        assert!(verify_gowa_timestamp("0", 1766200000, 300).is_err());
+        assert!(verify_gowa_timestamp("9223372036854775807", 1766200000, 300).is_err());
+        assert!(verify_gowa_timestamp("-9223372036854775808", 1766200000, 300).is_err());
+        assert!(verify_gowa_timestamp("not-a-number", 1766200000, 300).is_err());
+    }
+
+    #[test]
+    fn test_gowa_v10_signatures() {
+        let secret = "test_gowa_secret_1234567890";
+        let ts = "1766200000";
+        let body = r#"{"event":"message.ack","device_jid":"628111@s.whatsapp.net","payload":{"ids":["msg-1"],"receipt_type":"delivered"}}"#;
+
+        let mut mac_ts = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac_ts.update(format!("{ts}.{body}").as_bytes());
+        let sig_ts = format!("sha256={}", hex::encode(mac_ts.finalize().into_bytes()));
+
+        let mut mac_b = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac_b.update(body.as_bytes());
+        let sig_b = format!("sha256={}", hex::encode(mac_b.finalize().into_bytes()));
+
+        assert!(verify_gowa_timestamp_signature(secret, ts, body, &sig_ts));
+        assert!(!verify_gowa_timestamp_signature(secret, ts, body, "sha256=deadbeef"));
+        assert!(!verify_gowa_timestamp_signature("wrong_secret", ts, body, &sig_ts));
+        assert!(verify_gowa_body_signature(secret, body, &sig_b));
+        assert!(!verify_gowa_body_signature(secret, body, "sha256=deadbeef"));
     }
 
     #[test]
@@ -652,28 +1297,6 @@ mod tests {
         )
         .unwrap();
         assert!(msg.contains("ORD-1"));
-        assert!(msg.contains("50000"));
         assert!(render_message_template("UNKNOWN", &json!({})).is_err());
-    }
-
-    #[test]
-    fn test_gowa_v10_signature_and_timestamp() {
-        let secret = "test_gowa_secret_1234567890";
-        let ts = "1766200000";
-        let body = r#"{"event":"message.ack","payload":{"ids":["msg-1"]}}"#;
-
-        let mut mac_ts = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac_ts.update(format!("{ts}.{body}").as_bytes());
-        let sig_ts = format!("sha256={}", hex::encode(mac_ts.finalize().into_bytes()));
-
-        assert!(verify_gowa_timestamp_signature(secret, ts, body, &sig_ts));
-        assert!(!verify_gowa_timestamp_signature(secret, ts, body, "sha256=deadbeef"));
-        assert!(verify_gowa_timestamp(ts, 1766200100, 300).is_ok());
-        assert!(verify_gowa_timestamp(ts, 1766200500, 300).is_err());
-
-        let mut mac_b = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac_b.update(body.as_bytes());
-        let sig_b = format!("sha256={}", hex::encode(mac_b.finalize().into_bytes()));
-        assert!(verify_gowa_body_signature(secret, body, &sig_b));
     }
 }

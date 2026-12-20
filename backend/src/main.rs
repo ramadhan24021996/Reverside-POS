@@ -7,11 +7,12 @@ use pos_backend::{
     routes,
     services::{
         audit::run_outbox_dispatcher,
-        gowa::{run_notification_worker, GowaClient},
+        gowa::{run_notification_worker, GowaClient, IntegrationMetrics},
     },
     AppState,
 };
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -90,13 +91,17 @@ async fn main() {
         run_outbox_dispatcher(outbox_pool, outbox_realtime, outbox_poll_ms).await;
     });
 
-    // Isolated GOWA WhatsApp notification worker (failure-isolated from POS requests)
+    let integration_metrics = Arc::new(IntegrationMetrics::default());
+
+    // Isolated GOWA WhatsApp notification + webhook inbox worker (failure-isolated from POS requests)
     if config.notification_worker_enabled {
         let notif_pool = pool.clone();
         let gowa_client = GowaClient::from_config(&config);
+        let worker_metrics = integration_metrics.clone();
         let poll_ms = config.notification_poll_interval_ms;
         tokio::spawn(async move {
-            run_notification_worker(notif_pool, gowa_client, poll_ms, shutdown_rx).await;
+            run_notification_worker(notif_pool, gowa_client, worker_metrics, poll_ms, shutdown_rx)
+                .await;
         });
     }
 
@@ -107,6 +112,7 @@ async fn main() {
         sse_tickets,
         login_limiter,
         admin_limiter,
+        integration_metrics,
     };
 
     let app = routes::build_router(state)

@@ -2,12 +2,13 @@ use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::services::audit::write_audit;
 use crate::services::gowa::{
-    enqueue_notification_tx, normalize_phone, verify_gowa_body_signature,
-    verify_gowa_timestamp, verify_gowa_timestamp_signature, GowaClient,
+    compute_event_fingerprint, enqueue_notification_tx, normalize_device_jid, normalize_phone,
+    validate_request_id, verify_gowa_body_signature, verify_gowa_timestamp,
+    verify_gowa_timestamp_signature, GowaClient, MAX_ACK_IDS_PER_EVENT, MAX_WEBHOOK_BODY_BYTES,
 };
 use crate::AppState;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue},
     response::IntoResponse,
     routing::{get, post},
@@ -17,11 +18,17 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
+    let webhook = Router::new()
+        .route("/integrations/whatsapp/webhook", post(receive_gowa_webhook))
+        .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BODY_BYTES));
+
     Router::new()
         .route("/integrations/whatsapp/status", get(get_status))
+        .route("/integrations/whatsapp/metrics", get(get_metrics))
         .route(
             "/integrations/whatsapp/config",
             get(get_config).put(update_config),
@@ -32,17 +39,14 @@ pub fn router() -> Router<AppState> {
             "/integrations/whatsapp/notifications/:id/retry",
             post(retry_notification),
         )
-        .route("/integrations/whatsapp/webhook", post(receive_gowa_webhook))
+        .merge(webhook)
 }
 
-async fn get_config(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> AppResult<Json<Value>> {
+async fn get_config(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
     auth.require_permission("integration.view")?;
     let row = sqlx::query(
         r#"
-        SELECT id, outlet_id, device_id, enabled, sandbox_mode, config_ref,
+        SELECT id, outlet_id, device_id, device_jid, enabled, sandbox_mode, config_ref,
                allowed_test_recipients, low_stock_recipient, events_enabled, updated_at
         FROM whatsapp_device_configs
         WHERE outlet_id = $1
@@ -56,6 +60,7 @@ async fn get_config(
         return Ok(Json(json!({
             "outlet_id": auth.outlet_id,
             "device_id": "pos-sandbox-1",
+            "device_jid": null,
             "enabled": false,
             "sandbox_mode": true,
             "config_ref": "env:GOWA_SANDBOX",
@@ -75,6 +80,7 @@ async fn get_config(
         "id": r.get::<Uuid, _>("id"),
         "outlet_id": r.get::<Uuid, _>("outlet_id"),
         "device_id": r.get::<String, _>("device_id"),
+        "device_jid": r.get::<Option<String>, _>("device_jid"),
         "enabled": r.get::<bool, _>("enabled"),
         "sandbox_mode": r.get::<bool, _>("sandbox_mode"),
         "config_ref": r.get::<String, _>("config_ref"),
@@ -88,6 +94,7 @@ async fn get_config(
 #[derive(Deserialize)]
 pub struct UpdateConfigReq {
     pub device_id: Option<String>,
+    pub device_jid: Option<String>,
     pub enabled: Option<bool>,
     pub sandbox_mode: Option<bool>,
     pub allowed_test_recipients: Option<Vec<String>>,
@@ -102,12 +109,20 @@ async fn update_config(
 ) -> AppResult<Json<Value>> {
     auth.require_permission("integration.manage")?;
 
-    // Safety rail: disallow disabling sandbox_mode in this build without explicit production approval
     if req.sandbox_mode == Some(false) {
         return Err(AppError::forbidden(
             "Mode produksi WhatsApp belum diizinkan pada tahap integrasi sandbox.",
         ));
     }
+
+    let cleaned_jid: Option<String> = match req.device_jid.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(normalize_device_jid(raw).ok_or_else(|| {
+                AppError::bad_request("Format device_jid tidak valid (contoh: 628xxx@s.whatsapp.net)")
+            })?)
+        }
+        _ => None,
+    };
 
     let cleaned_recipients: Option<Vec<String>> = req.allowed_test_recipients.map(|list| {
         list.into_iter()
@@ -136,22 +151,25 @@ async fn update_config(
         r#"
         UPDATE whatsapp_device_configs
         SET device_id = COALESCE($2, device_id),
-            enabled = COALESCE($3, enabled),
-            allowed_test_recipients = COALESCE($4, allowed_test_recipients),
-            low_stock_recipient = COALESCE($5, low_stock_recipient),
-            events_enabled = COALESCE($6, events_enabled),
+            device_jid = COALESCE($3, device_jid),
+            enabled = COALESCE($4, enabled),
+            allowed_test_recipients = COALESCE($5, allowed_test_recipients),
+            low_stock_recipient = COALESCE($6, low_stock_recipient),
+            events_enabled = COALESCE($7, events_enabled),
             updated_at = NOW()
         WHERE outlet_id = $1
         "#,
     )
     .bind(auth.outlet_id)
     .bind(req.device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(cleaned_jid.as_deref())
     .bind(req.enabled)
     .bind(cleaned_recipients.as_deref())
     .bind(cleaned_low_stock.as_deref())
     .bind(req.events_enabled.as_ref())
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(|_| AppError::conflict("device_id atau device_jid sudah digunakan oleh outlet lain"))?;
 
     write_audit(
         &mut *tx,
@@ -163,7 +181,7 @@ async fn update_config(
         Some(&auth.outlet_id.to_string()),
         "SUCCESS",
         None,
-        Some(json!({ "enabled": req.enabled, "device_id": req.device_id })),
+        Some(json!({ "enabled": req.enabled, "device_id": req.device_id, "device_jid_set": cleaned_jid.is_some() })),
     )
     .await?;
 
@@ -171,13 +189,10 @@ async fn update_config(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn get_status(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> AppResult<Json<Value>> {
+async fn get_status(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
     auth.require_permission("integration.view")?;
     let cfg = sqlx::query(
-        "SELECT device_id, enabled, sandbox_mode, config_ref FROM whatsapp_device_configs WHERE outlet_id = $1",
+        "SELECT device_id, device_jid, enabled, sandbox_mode, config_ref FROM whatsapp_device_configs WHERE outlet_id = $1",
     )
     .bind(auth.outlet_id)
     .fetch_optional(&state.pool)
@@ -187,14 +202,9 @@ async fn get_status(
         .as_ref()
         .map(|r| r.get::<String, _>("device_id"))
         .unwrap_or_else(|| "pos-sandbox-1".to_string());
-    let enabled = cfg
-        .as_ref()
-        .map(|r| r.get::<bool, _>("enabled"))
-        .unwrap_or(false);
-    let sandbox_mode = cfg
-        .as_ref()
-        .map(|r| r.get::<bool, _>("sandbox_mode"))
-        .unwrap_or(true);
+    let device_jid: Option<String> = cfg.as_ref().and_then(|r| r.get("device_jid"));
+    let enabled = cfg.as_ref().map(|r| r.get::<bool, _>("enabled")).unwrap_or(false);
+    let sandbox_mode = cfg.as_ref().map(|r| r.get::<bool, _>("sandbox_mode")).unwrap_or(true);
 
     let gowa = GowaClient::from_config(&state.config);
     let (gowa_reachable, device_state, status_error) = if !gowa.is_configured() {
@@ -210,14 +220,8 @@ async fn get_status(
         }
     };
 
-    // Outbox counts strictly scoped to outlet_id
     let counts = sqlx::query(
-        r#"
-        SELECT status, COUNT(*)::BIGINT AS cnt
-        FROM notification_outbox
-        WHERE outlet_id = $1
-        GROUP BY status
-        "#,
+        "SELECT status, COUNT(*)::BIGINT AS cnt FROM notification_outbox WHERE outlet_id = $1 GROUP BY status",
     )
     .bind(auth.outlet_id)
     .fetch_all(&state.pool)
@@ -230,6 +234,7 @@ async fn get_status(
     Ok(Json(json!({
         "outlet_id": auth.outlet_id,
         "device_id": device_id,
+        "device_jid": device_jid,
         "enabled": enabled,
         "sandbox_mode": sandbox_mode,
         "worker_enabled": state.config.notification_worker_enabled,
@@ -238,6 +243,39 @@ async fn get_status(
         "device_status": device_state,
         "error": status_error,
         "outbox_stats": stats,
+        "metrics": state.integration_metrics.snapshot(),
+    })))
+}
+
+async fn get_metrics(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
+    auth.require_permission("integration.view")?;
+    let outbox_rows = sqlx::query(
+        "SELECT status, COUNT(*)::BIGINT AS cnt FROM notification_outbox WHERE outlet_id = $1 GROUP BY status",
+    )
+    .bind(auth.outlet_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut outbox = serde_json::Map::new();
+    for r in outbox_rows {
+        outbox.insert(r.get::<String, _>("status"), json!(r.get::<i64, _>("cnt")));
+    }
+
+    let inbox_rows = sqlx::query(
+        "SELECT processing_status, COUNT(*)::BIGINT AS cnt FROM whatsapp_webhook_inbox WHERE outlet_id = $1 GROUP BY processing_status",
+    )
+    .bind(auth.outlet_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut inbox = serde_json::Map::new();
+    for r in inbox_rows {
+        inbox.insert(r.get::<String, _>("processing_status"), json!(r.get::<i64, _>("cnt")));
+    }
+
+    Ok(Json(json!({
+        "outlet_id": auth.outlet_id,
+        "outbox": outbox,
+        "inbox": inbox,
+        "runtime": state.integration_metrics.snapshot(),
     })))
 }
 
@@ -326,9 +364,11 @@ async fn list_notifications(
 
     let rows = sqlx::query(
         r#"
-        SELECT n.id, n.event_id, n.event_type, n.recipient, n.status, n.attempts, n.max_attempts,
-               n.last_error, n.next_attempt_at, n.created_at, n.published_at,
-               (SELECT l.provider_message_id FROM notification_logs l WHERE l.outbox_id = n.id ORDER BY l.created_at DESC LIMIT 1) AS provider_message_id,
+        SELECT n.id, n.event_id, n.device_id, n.event_type, n.recipient, n.status,
+               n.attempts, n.max_attempts, n.last_error, n.last_receipt_type,
+               n.delivered_at, n.read_at, n.played_at,
+               n.next_attempt_at, n.created_at, n.published_at,
+               (SELECT l.provider_message_id FROM notification_logs l WHERE l.outbox_id = n.id AND l.provider_message_id IS NOT NULL ORDER BY l.created_at DESC LIMIT 1) AS provider_message_id,
                (SELECT l.delivery_status FROM notification_logs l WHERE l.outbox_id = n.id ORDER BY l.created_at DESC LIMIT 1) AS last_delivery_status
         FROM notification_outbox n
         WHERE n.outlet_id = $1
@@ -350,14 +390,19 @@ async fn list_notifications(
             json!({
                 "id": r.get::<Uuid, _>("id"),
                 "event_id": r.get::<String, _>("event_id"),
+                "device_id": r.get::<Option<String>, _>("device_id"),
                 "event_type": r.get::<String, _>("event_type"),
                 "recipient": r.get::<String, _>("recipient"),
                 "status": r.get::<String, _>("status"),
                 "attempts": r.get::<i32, _>("attempts"),
                 "max_attempts": r.get::<i32, _>("max_attempts"),
                 "last_error": r.get::<Option<String>, _>("last_error"),
+                "last_receipt_type": r.get::<Option<String>, _>("last_receipt_type"),
                 "provider_message_id": r.get::<Option<String>, _>("provider_message_id"),
                 "last_delivery_status": r.get::<Option<String>, _>("last_delivery_status"),
+                "delivered_at": r.get::<Option<DateTime<Utc>>, _>("delivered_at").map(|d| d.to_rfc3339()),
+                "read_at": r.get::<Option<DateTime<Utc>>, _>("read_at").map(|d| d.to_rfc3339()),
+                "played_at": r.get::<Option<DateTime<Utc>>, _>("played_at").map(|d| d.to_rfc3339()),
                 "next_attempt_at": r.get::<DateTime<Utc>, _>("next_attempt_at").to_rfc3339(),
                 "created_at": r.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
                 "published_at": r.get::<Option<DateTime<Utc>>, _>("published_at").map(|d| d.to_rfc3339()),
@@ -417,9 +462,15 @@ async fn retry_notification(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Verified GOWA v10.7.0 inbound webhook receiver.
-/// Strictly validates `X-Webhook-Timestamp`, `X-Webhook-Signature-256` (`HMAC("<ts>.<body>")`),
-/// optional `X-Hub-Signature-256` (`HMAC("<body>")`), and deduplicates via `X-Webhook-Request-Id`.
+/// Hardened GOWA v10.7.0 inbound webhook receiver (GOWA-001..008, GOWA-016, GOWA-019):
+/// 1. Requires `X-Webhook-Timestamp` (overflow-safe range check)
+/// 2. Requires `X-Webhook-Signature-256` (`sha256=HMAC("<ts>.<body>")`)
+/// 3. Requires `X-Hub-Signature-256` (`sha256=HMAC("<body>")`)
+/// 4. Requires valid bounded `X-Webhook-Request-Id`
+/// 5. Resolves `device_jid` deterministically (NO `LIMIT 1`, NO NULL outlet wildcard)
+/// 6. Persists durably to `whatsapp_webhook_inbox` (`processing_status='RECEIVED'`)
+///    with unique `request_id` AND `event_fingerprint`; actual ACK processing runs asynchronously
+///    inside `run_webhook_inbox_worker` in an atomic DB transaction.
 async fn receive_gowa_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -427,6 +478,7 @@ async fn receive_gowa_webhook(
 ) -> AppResult<Json<Value>> {
     let secret = &state.config.gowa_webhook_secret;
     if secret.trim().is_empty() {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
         return Err(AppError::unauthorized(
             "GOWA_WEBHOOK_SECRET belum dikonfigurasi pada server POS",
         ));
@@ -435,21 +487,31 @@ async fn receive_gowa_webhook(
     let ts_header = headers
         .get("x-webhook-timestamp")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| AppError::unauthorized("Header X-Webhook-Timestamp wajib ada"))?;
+        .ok_or_else(|| {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            AppError::unauthorized("Header X-Webhook-Timestamp wajib ada")
+        })?;
 
     verify_gowa_timestamp(
         ts_header,
         Utc::now().timestamp(),
         state.config.gowa_webhook_tolerance_secs,
     )
-    .map_err(AppError::unauthorized)?;
+    .map_err(|msg| {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        AppError::unauthorized(msg)
+    })?;
 
     let sig_ts = headers
         .get("x-webhook-signature-256")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| AppError::unauthorized("Header X-Webhook-Signature-256 wajib ada"))?;
+        .ok_or_else(|| {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            AppError::unauthorized("Header X-Webhook-Signature-256 wajib ada")
+        })?;
 
     if !verify_gowa_timestamp_signature(secret, ts_header, &raw_body, sig_ts) {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
         let _ = write_audit(
             &state.pool,
             None,
@@ -466,97 +528,146 @@ async fn receive_gowa_webhook(
         return Err(AppError::unauthorized("Signature webhook GOWA tidak valid"));
     }
 
-    if let Some(sig_body) = headers.get("x-hub-signature-256").and_then(|v| v.to_str().ok()) {
-        if !verify_gowa_body_signature(secret, &raw_body, sig_body) {
-            return Err(AppError::unauthorized("X-Hub-Signature-256 tidak valid"));
-        }
+    // GOWA-008: Require body signature as well (fail closed, no silent weakening)
+    let sig_body = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            AppError::unauthorized("Header X-Hub-Signature-256 wajib ada")
+        })?;
+
+    if !verify_gowa_body_signature(secret, &raw_body, sig_body) {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        let _ = write_audit(
+            &state.pool,
+            None,
+            None,
+            Some("gowa-webhook"),
+            "integration.whatsapp.webhook_invalid_body_sig",
+            "WEBHOOK",
+            None,
+            "DENIED",
+            Some("X-Hub-Signature-256 tidak valid"),
+            None,
+        )
+        .await;
+        return Err(AppError::unauthorized("X-Hub-Signature-256 tidak valid"));
     }
 
-    let request_id = headers
+    let request_id_raw = headers
         .get("x-webhook-request-id")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppError::bad_request("Header X-Webhook-Request-Id wajib ada"))?;
+        .ok_or_else(|| {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            AppError::bad_request("Header X-Webhook-Request-Id wajib ada")
+        })?;
+    let request_id = validate_request_id(request_id_raw).ok_or_else(|| {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        AppError::bad_request("Format atau panjang X-Webhook-Request-Id tidak valid")
+    })?;
 
-    let payload: Value = serde_json::from_str(&raw_body)
-        .map_err(|_| AppError::bad_request("Payload webhook bukan JSON valid"))?;
+    let payload: Value = serde_json::from_str(&raw_body).map_err(|_| {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        AppError::bad_request("Payload webhook bukan JSON valid")
+    })?;
 
     let event_name = payload
         .get("event")
         .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("Field event wajib ada"))?
         .to_string();
-    let device_id = payload
-        .get("device_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
 
-    // Resolve outlet_id from device_id (isolated multi-outlet lookup)
-    let outlet_id: Option<Uuid> = if let Some(ref did) = device_id {
-        sqlx::query_scalar("SELECT outlet_id FROM whatsapp_device_configs WHERE device_id = $1 LIMIT 1")
-            .bind(did)
-            .fetch_optional(&state.pool)
-            .await?
-    } else {
-        None
-    };
-
-    // Idempotent deduplication by X-Webhook-Request-Id
-    let inserted = sqlx::query(
-        r#"
-        INSERT INTO whatsapp_webhook_inbox (request_id, outlet_id, device_id, event_name, payload)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (request_id) DO NOTHING
-        "#,
-    )
-    .bind(&request_id)
-    .bind(outlet_id)
-    .bind(device_id.as_deref())
-    .bind(&event_name)
-    .bind(&payload)
-    .execute(&state.pool)
-    .await?;
-
-    if inserted.rows_affected() == 0 {
-        return Ok(Json(json!({ "ok": true, "duplicate_ignored": true })));
-    }
-
-    // Handle delivery acknowledgement (`message.ack`): upgrade SENT -> DELIVERED
+    // Validate ACK ids bounds early before enqueueing into inbox
     if event_name == "message.ack" {
-        if let Some(ids) = payload
-            .get("payload")
-            .and_then(|p| p.get("ids"))
-            .and_then(|v| v.as_array())
-        {
-            for id_val in ids {
-                if let Some(msg_id) = id_val.as_str() {
-                    let updated_outbox: Vec<Uuid> = sqlx::query_scalar(
-                        r#"
-                        UPDATE notification_logs
-                        SET delivery_status = 'DELIVERED', updated_at = NOW()
-                        WHERE provider_message_id = $1
-                          AND ($2::UUID IS NULL OR outlet_id = $2)
-                        RETURNING outbox_id
-                        "#,
-                    )
-                    .bind(msg_id)
-                    .bind(outlet_id)
-                    .fetch_all(&state.pool)
-                    .await?;
-
-                    for oid in updated_outbox {
-                        sqlx::query(
-                            "UPDATE notification_outbox SET status = 'DELIVERED' WHERE id = $1 AND status = 'SENT'",
-                        )
-                        .bind(oid)
-                        .execute(&state.pool)
-                        .await?;
-                    }
-                }
+        if let Some(ids) = payload.get("payload").and_then(|p| p.get("ids")).and_then(|v| v.as_array()) {
+            if ids.len() > MAX_ACK_IDS_PER_EVENT {
+                return Err(AppError::bad_request(format!(
+                    "Jumlah payload.ids melebihi batas maksimum {MAX_ACK_IDS_PER_EVENT}"
+                )));
             }
         }
     }
 
-    Ok(Json(json!({ "ok": true, "event": event_name })))
+    // GOWA-001 & GOWA-002: GOWA v10.7.0 sends `device_jid` (from event_receipt.go)
+    let raw_jid = payload
+        .get("device_jid")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            AppError::bad_request("Field device_jid wajib ada pada payload GOWA v10.7.0")
+        })?;
+
+    let norm_jid = normalize_device_jid(raw_jid).ok_or_else(|| {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        AppError::bad_request("Format device_jid tidak valid")
+    })?;
+
+    // Deterministic unique lookup (NO LIMIT 1, NO NULL wildcard)
+    let mapping = sqlx::query(
+        "SELECT outlet_id, device_id, enabled FROM whatsapp_device_configs WHERE device_jid = $1",
+    )
+    .bind(&norm_jid)
+    .fetch_all(&state.pool)
+    .await?;
+
+    if mapping.is_empty() {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        let _ = write_audit(
+            &state.pool,
+            None,
+            None,
+            Some("gowa-webhook"),
+            "integration.whatsapp.unknown_device",
+            "WEBHOOK",
+            Some(&norm_jid),
+            "DENIED",
+            Some("device_jid tidak terdaftar pada outlet mana pun"),
+            Some(json!({ "request_id": request_id, "event": event_name })),
+        )
+        .await;
+        return Err(AppError::forbidden("Perangkat GOWA tidak terdaftar"));
+    }
+    if mapping.len() > 1 {
+        state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+        return Err(AppError::conflict("Pemetaan device_jid ambigu (lebih dari satu outlet)"));
+    }
+
+    let outlet_id: Uuid = mapping[0].get("outlet_id");
+    let device_id: String = mapping[0].get("device_id");
+    let fingerprint = compute_event_fingerprint(&event_name, &norm_jid, ts_header, &raw_body);
+
+    state.integration_metrics.webhook_received.fetch_add(1, Ordering::Relaxed);
+
+    // Persist durably into inbox with processing_status='RECEIVED'
+    // Replay protection: both `request_id` AND `event_fingerprint` have UNIQUE indexes.
+    let inserted = sqlx::query(
+        r#"
+        INSERT INTO whatsapp_webhook_inbox
+            (request_id, outlet_id, device_id, event_name, payload, processing_status, event_fingerprint, next_attempt_at)
+        VALUES ($1, $2, $3, $4, $5, 'RECEIVED', $6, NOW())
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(&request_id)
+    .bind(outlet_id)
+    .bind(&device_id)
+    .bind(&event_name)
+    .bind(&payload)
+    .bind(&fingerprint)
+    .execute(&state.pool)
+    .await?;
+
+    if inserted.rows_affected() == 0 {
+        state.integration_metrics.webhook_duplicate.fetch_add(1, Ordering::Relaxed);
+        return Ok(Json(json!({ "ok": true, "duplicate_ignored": true })));
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "event": event_name,
+        "processing_status": "RECEIVED",
+    })))
 }
