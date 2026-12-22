@@ -1,6 +1,7 @@
 use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
+    services::audit::write_audit,
     AppState,
 };
 use axum::{
@@ -12,10 +13,13 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use uuid::Uuid;
+
+const ALLOWED_PRINTER_PORTS: &[i32] = &[9100, 9101, 9102];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -43,6 +47,45 @@ pub struct PrinterInput {
     pub is_active: Option<bool>,
 }
 
+/// Strictly validate LAN printer target to prevent SSRF / internal port scanning.
+/// Only literal IP addresses on ESC/POS ports (9100/9101/9102) are permitted;
+/// hostnames, loopback, unspecified, link-local/metadata, and multicast are rejected.
+pub fn validate_lan_printer_target(host: &str, port: i32) -> AppResult<SocketAddr> {
+    if !ALLOWED_PRINTER_PORTS.contains(&port) {
+        return Err(AppError::bad_request(
+            "Port printer LAN hanya diizinkan: 9100, 9101, atau 9102",
+        ));
+    }
+
+    let ip: IpAddr = host.trim().parse().map_err(|_| {
+        AppError::bad_request("Host printer LAN wajib berupa alamat IP valid (bukan hostname)")
+    })?;
+
+    let is_forbidden = match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+        }
+    };
+
+    if is_forbidden {
+        return Err(AppError::bad_request(
+            "Alamat IP loopback, unspecified, link-local/metadata, atau multicast tidak diizinkan untuk printer LAN",
+        ));
+    }
+
+    Ok(SocketAddr::new(ip, port as u16))
+}
+
 fn validate_printer_input(req: &PrinterInput) -> AppResult<(String, String, String, String, Option<String>, i32, i32)> {
     let name = req.name.trim().to_string();
     if name.is_empty() || name.len() > 80 {
@@ -66,11 +109,13 @@ fn validate_printer_input(req: &PrinterInput) -> AppResult<(String, String, Stri
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    if conn == "LAN" && host.is_none() {
-        return Err(AppError::bad_request("Printer LAN wajib mengisi IP / host"));
-    }
     let port = req.port.unwrap_or(9100);
-    if !(1..=65535).contains(&port) {
+    if conn == "LAN" {
+        let h = host
+            .as_deref()
+            .ok_or_else(|| AppError::bad_request("Printer LAN wajib mengisi IP"))?;
+        validate_lan_printer_target(h, port)?;
+    } else if !(1..=65535).contains(&port) {
         return Err(AppError::bad_request("port harus antara 1 dan 65535"));
     }
     let paper_width = req.paper_width.unwrap_or(80);
@@ -167,6 +212,20 @@ async fn create_printer(
         }
     })?;
 
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "PRINTER_CREATED",
+        "printers",
+        Some(&id.to_string()),
+        "SUCCESS",
+        None,
+        Some(json!({ "name": name, "role": role, "station_code": station, "connection_type": conn, "host": host, "port": port })),
+    )
+    .await?;
+
     Ok(Json(json!({
         "id": id,
         "name": name,
@@ -233,6 +292,20 @@ async fn update_printer(
         return Err(AppError::not_found("Printer tidak ditemukan"));
     }
 
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "PRINTER_UPDATED",
+        "printers",
+        Some(&id.to_string()),
+        "SUCCESS",
+        None,
+        Some(json!({ "name": name, "role": role, "station_code": station, "connection_type": conn, "host": host, "port": port, "is_active": is_active })),
+    )
+    .await?;
+
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
@@ -250,6 +323,21 @@ async fn delete_printer(
     if res.rows_affected() == 0 {
         return Err(AppError::not_found("Printer tidak ditemukan"));
     }
+
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "PRINTER_DELETED",
+        "printers",
+        Some(&id.to_string()),
+        "SUCCESS",
+        None,
+        None,
+    )
+    .await?;
+
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
@@ -289,14 +377,13 @@ async fn test_printer(
         "tested_by": auth.username,
     });
 
-    // For LAN printers, perform safe bounded TCP connectivity check (2s timeout).
-    // For USB/BLUETOOTH/BROWSER, enqueue job for local Tauri / browser client.
+    // Defense-in-depth: re-validate LAN target before opening any TCP socket.
     let (status, last_error): (&str, Option<String>) = if conn == "LAN" {
-        let addr = format!("{}:{}", host.clone().unwrap_or_default(), port);
-        match timeout(Duration::from_secs(2), TcpStream::connect(&addr)).await {
+        let target = validate_lan_printer_target(host.as_deref().unwrap_or_default(), port)?;
+        match timeout(Duration::from_secs(2), TcpStream::connect(target)).await {
             Ok(Ok(_stream)) => ("SENT", None),
-            Ok(Err(e)) => ("FAILED", Some(format!("TCP gagal ke {addr}: {e}"))),
-            Err(_) => ("FAILED", Some(format!("TCP timeout (2s) ke {addr}"))),
+            Ok(Err(e)) => ("FAILED", Some(format!("TCP gagal ke {target}: {e}"))),
+            Err(_) => ("FAILED", Some(format!("TCP timeout (2s) ke {target}"))),
         }
     } else {
         ("QUEUED", None)
@@ -409,4 +496,28 @@ async fn list_print_jobs(
         .collect();
 
     Ok(Json(json!({ "data": items })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_lan_printer_target;
+
+    #[test]
+    fn test_validate_lan_printer_allows_valid_lan_ip_and_escpos_ports() {
+        assert!(validate_lan_printer_target("192.168.1.50", 9100).is_ok());
+        assert!(validate_lan_printer_target("10.0.0.15", 9101).is_ok());
+        assert!(validate_lan_printer_target("172.16.0.20", 9102).is_ok());
+    }
+
+    #[test]
+    fn test_validate_lan_printer_blocks_ssrf_targets() {
+        assert!(validate_lan_printer_target("127.0.0.1", 9100).is_err());
+        assert!(validate_lan_printer_target("::1", 9100).is_err());
+        assert!(validate_lan_printer_target("0.0.0.0", 9100).is_err());
+        assert!(validate_lan_printer_target("169.254.169.254", 9100).is_err());
+        assert!(validate_lan_printer_target("postgres", 5432).is_err());
+        assert!(validate_lan_printer_target("pos-gowa-sandbox", 3000).is_err());
+        assert!(validate_lan_printer_target("192.168.1.50", 5432).is_err());
+        assert!(validate_lan_printer_target("192.168.1.50", 8080).is_err());
+    }
 }

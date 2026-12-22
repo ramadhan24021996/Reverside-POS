@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://192.168.*:* https:;"
     }
   },
   "bundle": {
@@ -40,7 +40,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5MDU3MTkwNTA4Q0JGMUIKUldRYnY0eFFrSEVGV1VkYTREZ1NGUVdNYnNEc203a2JXZTZuZGpQdXd3cWZyZ2Jaam5scjI2c1IK",
       "endpoints": [
-        "https://updates.reverside.local/latest.json"
+        "https://github.com/ramadhan24021996/Reverside-POS/releases/latest/download/latest.json"
       ]
     }
   }
