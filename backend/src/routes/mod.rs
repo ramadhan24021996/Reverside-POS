@@ -7,6 +7,7 @@ pub mod inventory;
 pub mod orders;
 pub mod payments;
 pub mod preparation;
+pub mod printers;
 pub mod receipts;
 pub mod reports;
 pub mod shifts;
@@ -34,6 +35,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(reports::router())
         .merge(audit::router())
         .merge(integrations::router())
+        .merge(printers::router())
         .merge(ws::router());
 
     Router::new()

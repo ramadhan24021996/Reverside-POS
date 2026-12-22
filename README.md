@@ -121,24 +121,23 @@ flowchart LR
 
 ## 🚀 Quick Start (Docker Compose)
 
-### Linux / macOS
+### Linux / macOS *(1-Command Auto-Setup)*
 ```bash
 git clone https://github.com/ramadhan24021996/Reverside-POS.git
 cd Reverside-POS
-cp .env.example .env
-# Review and replace development secrets before any non-local usage
-docker compose up -d --build
+chmod +x setup.sh && ./setup.sh
 ```
 
-### Windows (Docker Desktop + WSL 2)
+### Windows (Docker Desktop + WSL 2) *(1-Command Auto-Setup)*
 1. Install **Git for Windows** and **Docker Desktop for Windows** (with **WSL 2** enabled).
 2. Open **PowerShell**:
    ```powershell
    git clone https://github.com/ramadhan24021996/Reverside-POS.git
    cd Reverside-POS
-   Copy-Item .env.example .env
-   docker compose up -d --build
+   .\setup.ps1
    ```
+
+> Both scripts automatically generate `.env`, `.env.gowa`, and `.env.midtrans` with unique random secrets (never overwriting existing files) and launch Docker Compose. No manual `.env` editing or `d.conf` file is required!
 
 ### Service Endpoints
 | Service | URL |

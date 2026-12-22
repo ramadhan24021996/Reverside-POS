@@ -29,6 +29,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Printer,
 } from 'lucide-react';
 import { Avatar, Badge, Button, CurrencyText, statusTone } from '../atoms';
 import { useTheme } from '../../hooks/useTheme';
@@ -55,6 +56,7 @@ export type PageKey =
   | 'users'
   | 'audit'
   | 'whatsapp'
+  | 'printers'
   | 'settings';
 
 interface NavGroup {
@@ -118,6 +120,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { key: 'users', label: 'User & Role', icon: <Shield className="w-4 h-4" />, perm: 'user.manage' },
       { key: 'audit', label: 'Audit Log', icon: <FileSearch className="w-4 h-4" />, perm: 'audit.view' },
       { key: 'whatsapp', label: 'WhatsApp Gateway', icon: <Wifi className="w-4 h-4" />, perm: 'integration.view' },
+      { key: 'printers', label: 'Printer Hub', icon: <Printer className="w-4 h-4" />, perm: 'settings.manage' },
       { key: 'settings', label: 'Pengaturan', icon: <Settings className="w-4 h-4" />, perm: 'settings.manage' },
     ],
   },
