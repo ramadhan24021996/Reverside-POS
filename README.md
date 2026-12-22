@@ -1,118 +1,212 @@
-# Reverside POS — POS Cafe & Resto Management System
+<div align="center">
 
-Implementasi *end-to-end* sesuai **[PRD_POS_Cafe_Resto_v1.0.md](PRD_POS_Cafe_Resto_v1.0.md)**.
+# ☕ Reverside POS
 
-> **Pemberitahuan Penting:** Pembayaran elektronik (**QRIS, Debit Card, Credit Card**) saat ini berjalan melalui **Sandbox Provider Boundary** (dengan verifikasi tanda tangan webhook HMAC-SHA256) dan **bukan** koneksi live ke payment gateway produksi.
+**Modern Point of Sale (POS) System for Cafés & Restaurants**
 
-## Arsitektur & Tech Stack
-- **Frontend:** React 18 + TypeScript + Vite + Tailwind CSS (**Atomic Design**: `atoms/`, `molecules/`, `organisms/`, `templates/`, `pages/`) disajikan melalui Nginx reverse proxy.
-- **Backend:** Rust + Axum + Tokio + SQLx + `rust_decimal` (presisi eksak uang & stok), Argon2id password hashing, database-backed session tokens, RBAC backend-enforced, real-time Server-Sent Events (SSE).
-- **Database:** PostgreSQL 16 (`postgres:16-alpine`), migrasi otomatis saat backend startup, skema siap *multi-outlet* (`outlet_id`).
-- **Orkestrasi:** Docker Compose (`postgres`, `backend`, `frontend`).
+Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **PostgreSQL 16**, and **Tauri v2 Desktop**.
 
-## Dokumentasi Audit & Desain (`docs/`)
-- [01-repository-audit.md](docs/01-repository-audit.md)
-- [02-architecture-and-stack.md](docs/02-architecture-and-stack.md)
-- [03-atomic-design-mapping.md](docs/03-atomic-design-mapping.md)
-- [04-api-and-database-mapping.md](docs/04-api-and-database-mapping.md)
-- [05-gap-analysis-and-traceability.md](docs/05-gap-analysis-and-traceability.md)
-- [06-risk-register-and-decisions.md](docs/06-risk-register-and-decisions.md)
+![Rust](https://img.shields.io/badge/Backend-Rust%20%2F%20Axum-orange?style=flat-square&logo=rust)
+![React](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178C6?style=flat-square&logo=react)
+![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL%2016-336791?style=flat-square&logo=postgresql)
+![Tauri](https://img.shields.io/badge/Desktop-Tauri%20v2-FFC131?style=flat-square&logo=tauri)
+![Docker](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?style=flat-square&logo=docker)
+![Status](https://img.shields.io/badge/Status-DEV%20READY%20%7C%20Sandbox-yellow?style=flat-square)
 
-## Menjalankan Aplikasi
+</div>
+
+> **Sandbox Notice:** Electronic payments (**QRIS / Midtrans Core API v2**) and WhatsApp notifications (**GOWA v10.7.0**) are strictly isolated in **Sandbox Mode**. Production credentials and live transactions are disabled by default.
+
+---
+
+## ✨ Key Features
+
+| Module | Capabilities |
+|---|---|
+| **POS Cashier & Cart** | Fast catalog search, modifier groups, `DINE_IN` (table lock), `TAKEAWAY` (no table), and `ONLINE` (`Web`, `GoFood`, `GrabFood`, `ShopeeFood`, `WhatsApp` + external ref) |
+| **Kitchen & Bar Display (KDS / BDS)** | Real-time ticket routing via Server-Sent Events (SSE) with single-use tickets & status transitions |
+| **Payments & Reconciliation** | Exact decimal math (`rust_decimal`), idempotent `CASH`, Midtrans Core API v2 `QRIS`, constant-time SHA-512 webhook verification, partial/full refunds, immutable receipts & audited reprints |
+| **Inventory & Recipes** | Ingredient tracking, stock deduction triggers, opname, suppliers, purchase receipts, low-stock alerts |
+| **Multi-Outlet & Dynamic Branding** | Tenant-scoped queries (`outlet_id`), editable store name & phone in **Settings → Outlet Identity** displayed live under **Reverside POS** |
+| **Modern UX** | **Light / Night mode** toggle, collapsible sidebar, expressive feedback animations (`ActionFeedbackOverlay`), responsive layout |
+| **Desktop App (Tauri v2)** | Lightweight native installers (`.deb`, `.rpm`, `.AppImage`, Windows `.exe`/`.msi`), dynamic backend URL, signed auto-updater banner (`tauri-plugin-updater`) |
+| **Security & Reliability** | Argon2id password hashing, DB-backed sessions, 8-role RBAC, fail-closed production config, rate limiting, transactional outbox, hardened Docker containers (`cap_drop: [ALL]`, `read_only: true`) |
+
+---
+
+## 🏗 Architecture
+
+```mermaid
+flowchart LR
+    Client["Web Browser / Tauri v2 Desktop"] -->|HTTPS / REST + SSE| FE["Nginx / React 18 SPA"]
+    Client -->|API Requests| BE["POS Backend (Rust / Axum)"]
+    FE -->|Proxy /api/v1| BE
+    BE --> PG["PostgreSQL 16 (Internal Network)"]
+    BE -->|Transactional Outbox| Worker["Notification Worker"]
+    Worker -->|Internal HTTP| GOWA["GOWA v10.7.0 (Isolated SQLite)"]
+    BE -->|Core API v2| Midtrans["Midtrans QRIS (Sandbox)"]
+    Midtrans -->|SHA-512 Webhook| BE
+```
+
+---
+
+## 🛠 Tech Stack
+
+- **Backend:** Rust, Axum 0.7, Tokio, SQLx 0.8, `rust_decimal`, Argon2id, Tracing
+- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS (Atomic Design: `atoms`, `molecules`, `organisms`, `templates`, `pages`)
+- **Desktop:** Tauri v2 (`tauri-plugin-updater`, `tauri-plugin-process`)
+- **Database:** PostgreSQL 16 (`postgres:16-alpine`), automatic non-destructive SQLx migrations (`0001`–`0007`)
+- **Testing:** Cargo unit tests (`41`), Vitest + Testing Library (`11`), Playwright Chromium E2E (`3`)
+- **Infrastructure:** Docker Compose with isolated internal networks, healthchecks, resource limits, and log rotation
+
+---
+
+## 🚀 Quick Start (Docker Compose)
+
+### Linux / macOS
 ```bash
+git clone https://github.com/ramadhan24021996/Reverside-POS.git
+cd Reverside-POS
 cp .env.example .env
-# Edit secret di .env sebelum digunakan di luar development!
+# Review and replace development secrets before any non-local usage
 docker compose up -d --build
 ```
 
-Akses aplikasi:
-- **Frontend UI:** `http://localhost:3000`
-- **Backend API:** `http://localhost:8080/api/v1`
-- **Health / Ready Check:** `http://localhost:8080/health` & `http://localhost:8080/ready`
-
-## Akun Demo Development (`ENABLE_DEV_SEED=true`)
-Password semua akun demo: `demo1234` (**wajib diganti / nonaktifkan dev seed di produksi**).
-
-| Username | Role | Akses Utama |
-|---|---|---|
-| `admin` | `SUPER_ADMIN` | Akses penuh seluruh sistem |
-| `owner` | `OWNER` | Dashboard, laporan, pengaturan |
-| `manager` | `MANAGER` | Operasional harian, refund, approve shift |
-| `kasir` | `CASHIER` | POS, pembayaran, shift, struk |
-| `waiter` | `WAITER` | Meja dan pemesanan dine-in |
-| `kitchen` | `KITCHEN` | Kitchen Display System (KDS) |
-| `bar` | `BAR` | Bar Display System (BDS) |
-| `inventory` | `INVENTORY` | Stok bahan, opname, supplier, resep |
-
-## Default Keputusan Bisnis (Configurable di Menu Pengaturan)
-- Outlet awal: Single-outlet (`Reverside POS`), nama & nomor telepon toko bisa diubah kapan pun di menu **Pengaturan → Identitas Outlet** (langsung tampil dinamis di bawah brand `Reverside POS`).
-- Tipe order: `DINE_IN` (wajib meja), `TAKEAWAY` (tanpa meja), dan `ONLINE` (channel Web/GoFood/GrabFood/ShopeeFood/WhatsApp + nomor referensi opsional).
-- Tampilan: **Light / Night mode** toggle di kanan top bar, **hide/show sidebar** di sebelah `Reverside POS`, dan animasi feedback **exaggeration** saat order berhasil/dibatalkan.
-- Desktop App: **Tauri v2** (`frontend/src-tauri/`) dengan dukungan URL server dinamis & plugin auto-updater (`tauri-plugin-updater`).
-
-## Konfigurasi & Menjalankan di Windows
-
-### Opsi A — Menjalankan Full Stack POS di Windows (Docker Desktop)
-1. Install **Git for Windows** dan **Docker Desktop for Windows** (aktifkan backend **WSL 2**).
-2. Buka **PowerShell** lalu clone & siapkan environment:
+### Windows (Docker Desktop + WSL 2)
+1. Install **Git for Windows** and **Docker Desktop for Windows** (with **WSL 2** enabled).
+2. Open **PowerShell**:
    ```powershell
    git clone https://github.com/ramadhan24021996/Reverside-POS.git
    cd Reverside-POS
    Copy-Item .env.example .env
-   ```
-3. *(Opsional integrasi WhatsApp / Midtrans Sandbox)*:
-   - Salin `.env.gowa.example` menjadi `.env.gowa` dan isi secret yang kuat.
-   - Buat `.env.midtrans` berisi `PAYMENT_PROVIDER=midtrans`, `PAYMENT_ENV=sandbox`, dan `MIDTRANS_SANDBOX_SERVER_KEY=SB-Mid-server-...`.
-   - **Jangan** commit file `.env*` ke Git.
-4. Jalankan container:
-   ```powershell
    docker compose up -d --build
    ```
-5. Buka di browser:
-   - Frontend: `http://localhost:3000`
-   - Backend API: `http://localhost:8080/api/v1`
-   - Health / Ready: `http://localhost:8080/health` & `http://localhost:8080/ready`
 
-### Opsi B — Build Installer Desktop Windows (`.exe` / `.msi`) dengan Tauri v2
-1. Install prasyarat di Windows:
-   - **Node.js LTS** (`v20+`)
-   - **Rustup** (`https://rustup.rs`, toolchain `MSVC`)
-   - **Visual Studio Build Tools 2022** → centang *Desktop development with C++*
-   - **WebView2 Runtime** (biasanya sudah terpasang di Windows 10/11)
-2. Buka **PowerShell** di folder `frontend`:
-   ```powershell
-   cd Reverside-POS\frontend
-   npm ci
-   $env:VITE_API_BASE_URL="http://IP_SERVER_POS:8080"
-   npx @tauri-apps/cli@2 build
-   ```
-   *(Ganti `IP_SERVER_POS` dengan alamat server backend POS Anda, misalnya `http://127.0.0.1:8080` untuk lokal atau `https://pos.domainanda.com` untuk cloud.)*
-3. Jika auto-updater (`createUpdaterArtifacts: true`) aktif, set signing key terlebih dahulu:
-   ```powershell
-   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\reverside-pos.key" -Raw
-   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "<password_key_anda>"
-   npx @tauri-apps/cli@2 build
-   ```
-4. File installer `.exe` / `.msi` akan tersedia di:
-   - **NSIS `.exe`:** `frontend\src-tauri\target\release\bundle\nsis\Reverside POS_1.0.0_x64-setup.exe`
-   - **MSI `.msi`:** `frontend\src-tauri\target\release\bundle\msi\Reverside POS_1.0.0_x64_en-US.msi`
-5. Pastikan `CORS_ALLOWED_ORIGINS` pada backend server menyertakan origin Tauri:
-   ```env
-   CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,tauri://localhost,http://tauri.localhost,https://tauri.localhost
-   ```
+### Service Endpoints
+| Service | URL |
+|---|---|
+| Frontend UI | `http://localhost:3000` |
+| Backend API | `http://localhost:8080/api/v1` |
+| Health Check | `http://localhost:8080/health` |
+| Readiness Check | `http://localhost:8080/ready` |
 
-> **Alternatif Tanpa Install Rust/Visual Studio di PC Windows:** Jalankan workflow **Build Windows Desktop (Tauri)** pada tab **GitHub Actions** repositori ini untuk mengunduh `.exe` dan `.msi` langsung sebagai artifact.
+> **Optional Sandbox Integrations:**
+> - **GOWA (WhatsApp):** Copy `.env.gowa.example` to `.env.gowa` (`chmod 600`) and run `docker compose -f docker-compose.gowa.sandbox.yml --env-file .env.gowa up -d`.
+> - **Midtrans QRIS (Sandbox):** Create `.env.midtrans` (`chmod 600`) with `PAYMENT_PROVIDER=midtrans`, `PAYMENT_ENV=sandbox`, and your `MIDTRANS_SANDBOX_SERVER_KEY`. Never commit `.env*` files.
 
-Panduan teknis desktop lengkap: [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md).
+---
 
-## Menjalankan Pengujian
+## 🖥 Desktop App (Tauri v2)
+
+### Build Windows Installer (`.exe` / `.msi`) via GitHub Actions *(Recommended)*
+No local Rust or Visual Studio installation required:
+1. Open the **Actions** tab on GitHub.
+2. Select **Build Windows Desktop (Tauri)** → **Run workflow**.
+3. Enter your backend server URL (e.g., `http://192.168.1.10:8080` or `https://pos.yourdomain.com`).
+4. Download the generated `.exe` (NSIS) and `.msi` artifacts.
+
+### Build Locally on Windows (PowerShell)
+**Prerequisites:** Node.js 20+, Rustup (MSVC), Visual Studio Build Tools 2022 (*Desktop development with C++*), WebView2 Runtime.
+```powershell
+cd frontend
+npm ci
+$env:VITE_API_BASE_URL="http://IP_SERVER_POS:8080"
+npx @tauri-apps/cli@2 build --bundles nsis,msi
+```
+Output location:
+- `frontend\src-tauri\target\release\bundle\nsis\Reverside POS_1.0.0_x64-setup.exe`
+- `frontend\src-tauri\target\release\bundle\msi\Reverside POS_1.0.0_x64_en-US.msi`
+
+### CORS Configuration for Desktop Clients
+Ensure the backend includes Tauri origins:
+```env
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,tauri://localhost,http://tauri.localhost,https://tauri.localhost
+```
+
+See full desktop & auto-updater signing guide in [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md).
+
+---
+
+## 👤 Demo Accounts (Development Only)
+
+Active when `ENABLE_DEV_SEED=true`. Default password for all demo accounts: **`demo1234`**.
+
+> ⚠️ **Security Warning:** Disable `ENABLE_DEV_SEED` (`false`) and change all credentials before staging or production deployment.
+
+| Username | Role | Scope |
+|---|---|---|
+| `admin` | `SUPER_ADMIN` | Full system administration |
+| `owner` | `OWNER` | Dashboard, reports, outlet settings, integrations |
+| `manager` | `MANAGER` | Daily operations, refunds, shift approvals |
+| `kasir` | `CASHIER` | POS checkout, payments, shifts, receipts |
+| `waiter` | `WAITER` | Tables and dine-in ordering |
+| `kitchen` | `KITCHEN` | Kitchen Display System (KDS) |
+| `bar` | `BAR` | Bar Display System (BDS) |
+| `inventory` | `INVENTORY` | Ingredients, stock opname, suppliers, recipes |
+
+---
+
+## 🧪 Testing & Verification
+
 ```bash
-# Backend Rust unit tests
+# Backend Rust unit tests (locked)
 docker run --rm -v "$(pwd)/backend:/app" -w /app rust:bookworm cargo test --lib --locked
 
-# Frontend Vitest + TypeScript check
-cd frontend && npm test && npx tsc --noEmit
+# Frontend unit/component tests & typecheck
+cd frontend
+npm test
+npx tsc --noEmit
 
-# Frontend Browser E2E (Playwright)
-cd frontend && npx playwright test
+# Frontend browser E2E tests (Playwright Chromium)
+cd frontend
+npx playwright test
 ```
+
+| Suite | Latest Verified Result |
+|---|---|
+| Rust unit tests (`cargo test --lib --locked`) | `41 / 41 PASS` |
+| Backend integration, RBAC & concurrency (`pos_dev_test`) | `67 / 67 PASS` |
+| Frontend Vitest + Testing Library | `11 / 11 PASS` |
+| Browser E2E (Playwright Chromium) | `3 / 3 PASS` |
+| Runtime dependency audit (`npm audit --omit=dev`) | `0 vulnerabilities` |
+| Isolated PostgreSQL restore drill | `PASS` (`7s`, `0` orphan payments) |
+
+---
+
+## 📂 Project Structure
+
+```text
+Reverside-POS/
+├── backend/              # Rust/Axum API, services, SQLx migrations (0001–0007)
+├── frontend/             # React 18 SPA (Atomic Design) + Vitest + Playwright E2E
+│   └── src-tauri/        # Tauri v2 desktop wrapper & updater plugin
+├── .github/workflows/    # Windows Tauri installer CI workflow
+├── scripts/              # Read-only stability soak monitor
+├── docs/                 # Architecture, security, and Tauri build guides
+├── 07_DOCUMENTATION/     # Phase-by-phase audit, QA, and readiness reports
+├── docker-compose.yml
+├── docker-compose.gowa.sandbox.yml
+└── docker-compose.staging.yml  # Isolated staging draft (not deployed)
+```
+
+---
+
+## 📚 Documentation Index
+
+- **Architecture & Design:** [docs/02-architecture-and-stack.md](docs/02-architecture-and-stack.md) · [docs/04-api-and-database-mapping.md](docs/04-api-and-database-mapping.md)
+- **Desktop Build Guide:** [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md)
+- **Security & Risk:** [docs/06-risk-register-and-decisions.md](docs/06-risk-register-and-decisions.md)
+- **Production Readiness:** [07_DOCUMENTATION/PRODUCTION_READINESS/FINAL_EXECUTIVE_SUMMARY.md](07_DOCUMENTATION/PRODUCTION_READINESS/FINAL_EXECUTIVE_SUMMARY.md) · [FINAL_BLOCKER_REGISTER.md](07_DOCUMENTATION/PRODUCTION_READINESS/FINAL_BLOCKER_REGISTER.md) · [ROLLBACK_RUNBOOK.md](07_DOCUMENTATION/PRODUCTION_READINESS/ROLLBACK_RUNBOOK.md)
+
+---
+
+## 🔒 Security & Status
+
+- Secrets, `.env*` files, private signing keys, and database dumps are strictly excluded via `.gitignore`.
+- Current operational status: **`DEV READY — PASS WITH CONDITIONS`** (see [FINAL_BLOCKER_REGISTER.md](07_DOCUMENTATION/PRODUCTION_READINESS/FINAL_BLOCKER_REGISTER.md) for remaining external Sandbox, GOWA pairing, staging infrastructure, and 24h soak-test gates before production release).
+
+---
+
+<div align="center">
+  <sub>Built with focus on transaction integrity, security, and operational reliability.</sub>
+</div>
