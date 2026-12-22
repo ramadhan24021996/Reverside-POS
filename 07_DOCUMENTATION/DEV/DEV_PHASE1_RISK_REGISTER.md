@@ -1,0 +1,11 @@
+# DEV PHASE 1 — RISK REGISTER
+
+| Risk ID | Severity | Area | Deskripsi Risiko | Bukti Audit | Mitigasi yang Direkomendasikan |
+|---|---|---|---|---|---|
+| `DEV-R01` | **MEDIUM** | Environment Isolation | `APP_ENV=development` masih berbagi database `pos_cafe_resto` dengan data pengujian sandbox. | `orders=8`, `payments=7`, `payment_webhook_events=2` di `pos_cafe_resto`. | Buat database `pos_dev_test` terpisah pada DEV Phase 2 untuk seluruh uji tulis/hapus. |
+| `DEV-R02` | **MEDIUM** | Testing Coverage | Belum ada automated frontend unit test (`vitest`) maupun browser E2E test suite (`playwright`). | `frontend/package.json` hanya memiliki `dev`/`build`/`preview`; 0 file `*.test.*`. | Tambahkan test runner frontend & minimal smoke test POS/auth/theme. |
+| `DEV-R03` | **MEDIUM** | Source Control Hygiene | Perubahan Phase 1–3.5, UI baru, migrasi `0006`–`0007`, dan `frontend/src-tauri/` belum di-commit. | `git status -s` menunjukkan 27 file modified & 17 untracked entries. | Lakukan review & commit bertahap per milestone setelah DEV Phase 2 lulus. |
+| `DEV-R04` | **LOW** | Desktop Updater | `plugins.updater.pubkey` kosong dan endpoint `https://updates.reverside.local/latest.json` masih placeholder; signing gagal tanpa `TAURI_SIGNING_PRIVATE_KEY`. | Log build Tauri: `A public key has been found, but no private key.` | Generate keypair via `signer generate` (simpan private key di luar Git) dan arahkan endpoint ke server rilis HTTPS. |
+| `DEV-R05` | **LOW** | Runtime Parity | `pos-gowa-sandbox` berstatus `Exited (0)` setelah host restart. | `docker ps -a`: `Exited (0) 46 hours ago`. | Pertahankan nonaktif saat uji POS/Midtrans; nyalakan hanya saat DEV/E2E pengujian GOWA disetujui. |
+| `DEV-R06` | **LOW** | Default Dev Credentials | `ENABLE_DEV_SEED=true` dan akun demo (`demo1234`) aktif di DEV. | `docker inspect pos-backend`: `APP_ENV=development`, `ENABLE_DEV_SEED=true`. | Wajar untuk DEV lokal; pastikan `ENABLE_DEV_SEED=false` dan password kuat di staging/production. |
+| `DEV-R07` | **INFO** | Midtrans Sandbox Key | `MIDTRANS_SANDBOX_SERVER_KEY` di `.env.midtrans` masih kosong. | `MIDTRANS_SANDBOX_SERVER_KEY_SET=false`. | Isi secara lokal saat siap menjalankan uji resmi Phase 4 (jangan dikirim di chat / Git). |
