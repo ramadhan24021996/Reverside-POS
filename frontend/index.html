@@ -3,7 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>POS Cafe &amp; Resto — Kopi Senja &amp; Kitchen</title>
+    <title>Reverside POS — POS Cafe &amp; Resto</title>
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('pos_theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-stone-50 text-stone-900 antialiased">
     <div id="root"></div>

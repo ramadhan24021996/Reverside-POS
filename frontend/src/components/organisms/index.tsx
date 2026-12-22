@@ -25,8 +25,13 @@ import {
   WifiOff,
   Menu,
   X,
+  Sun,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { Avatar, Badge, Button, CurrencyText, statusTone } from '../atoms';
+import { useTheme } from '../../hooks/useTheme';
 import { formatDateTime, formatElapsed } from '../../lib/format';
 import type { PrepItem, ReceiptRecord, UserInfo } from '../../types';
 
@@ -125,20 +130,40 @@ export const ApplicationSidebar: React.FC<{
   onSelect: (k: PageKey) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-}> = ({ user, active, onSelect, mobileOpen, onCloseMobile }) => {
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  outletName?: string;
+  outletPhone?: string;
+}> = ({ user, active, onSelect, mobileOpen, onCloseMobile, collapsed, onToggleCollapse, outletName, outletPhone }) => {
   const canSee = (perm?: string) => !perm || user.permissions.includes(perm);
   const content = (
     <div className="flex flex-col h-full bg-stone-900 text-stone-200 w-64">
       <div className="px-4 py-4 flex items-center justify-between border-b border-stone-800">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
             <Coffee className="w-5 h-5" />
           </div>
-          <div>
-            <p className="font-bold text-sm text-white leading-tight">Kopi Senja</p>
-            <p className="text-[11px] text-stone-400">POS Cafe &amp; Resto</p>
+          <div className="min-w-0">
+            <p className="font-bold text-sm text-white leading-tight truncate">Reverside POS</p>
+            <p className="text-[11px] text-stone-300 leading-tight truncate">
+              {outletName?.trim() || 'POS Cafe & Resto'}
+            </p>
+            {outletPhone?.trim() && (
+              <p className="text-[10px] text-stone-400 leading-tight truncate mt-0.5">
+                Telp: {outletPhone.trim()}
+              </p>
+            )}
           </div>
         </div>
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Sembunyikan sidebar"
+          aria-label="Sembunyikan sidebar"
+          className="hidden lg:inline-flex p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 transition-colors shrink-0"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
         <button className="lg:hidden text-stone-400 hover:text-white" onClick={onCloseMobile}>
           <X className="w-5 h-5" />
         </button>
@@ -184,7 +209,7 @@ export const ApplicationSidebar: React.FC<{
 
   return (
     <>
-      <aside className="hidden lg:block shrink-0">{content}</aside>
+      {!collapsed && <aside className="hidden lg:block shrink-0">{content}</aside>}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
           <div className="fixed inset-0 bg-black/50" onClick={onCloseMobile} />
@@ -202,38 +227,88 @@ export const ApplicationHeader: React.FC<{
   connected: boolean;
   onLogout: () => void;
   onOpenMobile: () => void;
-}> = ({ title, user, connected, onLogout, onOpenMobile }) => (
-  <header className="h-14 bg-white border-b border-stone-200 px-4 flex items-center justify-between gap-3 shrink-0">
-    <div className="flex items-center gap-3 min-w-0">
-      <button
-        type="button"
-        aria-label="Buka menu"
-        onClick={onOpenMobile}
-        className="lg:hidden p-1.5 rounded-lg hover:bg-stone-100 text-stone-700"
-      >
-        <Menu className="w-5 h-5" />
-      </button>
-      <h1 className="text-base font-bold text-stone-900 truncate">{title}</h1>
-    </div>
-    <div className="flex items-center gap-3">
-      <Badge tone={connected ? 'green' : 'amber'} className="hidden sm:inline-flex">
-        {connected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-        {connected ? 'Realtime Aktif' : 'Menghubungkan...'}
-      </Badge>
-      <div className="flex items-center gap-2">
-        <Avatar name={user.full_name} size="sm" />
-        <div className="hidden sm:block leading-tight">
-          <p className="text-xs font-semibold text-stone-900">{user.full_name}</p>
-          <p className="text-[10px] text-stone-500">{user.roles.join(', ')}</p>
-        </div>
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+}> = ({ title, user, connected, onLogout, onOpenMobile, sidebarCollapsed, onExpandSidebar }) => {
+  const { theme, setTheme } = useTheme();
+  return (
+    <header className="h-14 bg-white dark:bg-stone-900 border-b border-stone-200 dark:border-stone-800 px-4 flex items-center justify-between gap-3 shrink-0 transition-colors">
+      <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          aria-label="Buka menu"
+          onClick={onOpenMobile}
+          className="lg:hidden p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-200"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+        {sidebarCollapsed && onExpandSidebar && (
+          <button
+            type="button"
+            aria-label="Tampilkan sidebar"
+            title="Tampilkan sidebar"
+            onClick={onExpandSidebar}
+            className="hidden lg:inline-flex p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-200 transition-colors"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+        )}
+        <h1 className="text-base font-bold text-stone-900 dark:text-stone-100 truncate">{title}</h1>
       </div>
-      <Button variant="ghost" size="sm" onClick={onLogout} title="Keluar">
-        <LogOut className="w-4 h-4" />
-        <span className="hidden md:inline">Keluar</span>
-      </Button>
-    </div>
-  </header>
-);
+      <div className="flex items-center gap-2 sm:gap-3">
+        <Badge tone={connected ? 'green' : 'amber'} className="hidden sm:inline-flex">
+          {connected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+          {connected ? 'Realtime Aktif' : 'Menghubungkan...'}
+        </Badge>
+        <div
+          role="group"
+          aria-label="Pilih tema tampilan"
+          className="inline-flex items-center rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-100 dark:bg-stone-800 p-0.5"
+        >
+          <button
+            type="button"
+            onClick={() => setTheme('light')}
+            title="Mode Terang (Light)"
+            aria-label="Mode Terang"
+            aria-pressed={theme === 'light'}
+            className={`p-1.5 rounded-md transition-colors ${
+              theme === 'light'
+                ? 'bg-white text-amber-600 shadow-sm'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+          >
+            <Sun className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme('dark')}
+            title="Mode Malam (Night)"
+            aria-label="Mode Malam"
+            aria-pressed={theme === 'dark'}
+            className={`p-1.5 rounded-md transition-colors ${
+              theme === 'dark'
+                ? 'bg-stone-950 text-amber-400 shadow-sm'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+          >
+            <Moon className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <Avatar name={user.full_name} size="sm" />
+          <div className="hidden sm:block leading-tight">
+            <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">{user.full_name}</p>
+            <p className="text-[10px] text-stone-500 dark:text-stone-400">{user.roles.join(', ')}</p>
+          </div>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onLogout} title="Keluar">
+          <LogOut className="w-4 h-4" />
+          <span className="hidden md:inline">Keluar</span>
+        </Button>
+      </div>
+    </header>
+  );
+};
 
 // ─── StationOrderBoard (shared organism for KDS & BDS) ────────
 export const StationOrderBoard: React.FC<{

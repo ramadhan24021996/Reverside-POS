@@ -175,6 +175,14 @@ export const SettingsPage: React.FC = () => {
           receipt_footer: form.receipt_footer,
         }),
       });
+      window.dispatchEvent(
+        new CustomEvent('pos:outlet-updated', {
+          detail: {
+            outlet_name: form.outlet_name,
+            outlet_phone: form.outlet_phone || '',
+          },
+        })
+      );
       setNotice({ type: 'success', message: 'Pengaturan outlet berhasil disimpan.' });
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });

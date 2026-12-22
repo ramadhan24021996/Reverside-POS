@@ -1,7 +1,9 @@
 import React from 'react';
 import { Coffee } from 'lucide-react';
 import { ApplicationHeader, ApplicationSidebar, type PageKey } from '../organisms';
-import type { UserInfo } from '../../types';
+import { UpdateBanner } from '../molecules/UpdateBanner';
+import { apiFetch } from '../../lib/api';
+import type { OutletSettings, UserInfo } from '../../types';
 
 // ─── AuthenticationTemplate ───────────────────────────────────
 export const AuthenticationTemplate: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -11,7 +13,7 @@ export const AuthenticationTemplate: React.FC<{ children: React.ReactNode }> = (
         <div className="w-14 h-14 rounded-2xl bg-amber-600 text-white flex items-center justify-center mb-3 shadow-lg">
           <Coffee className="w-7 h-7" />
         </div>
-        <h1 className="text-xl font-bold text-stone-900">Kopi Senja &amp; Kitchen</h1>
+        <h1 className="text-xl font-bold text-stone-900">Reverside POS</h1>
         <p className="text-xs text-stone-500 mt-0.5">POS Cafe &amp; Resto Management System</p>
       </div>
       {children}
@@ -30,6 +32,54 @@ export const AppShellTemplate: React.FC<{
   children: React.ReactNode;
 }> = ({ title, user, active, connected, onSelect, onLogout, children }) => {
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const [outletInfo, setOutletInfo] = React.useState<{ name?: string; phone?: string }>({});
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pos_sidebar_hidden') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  React.useEffect(() => {
+    let activeReq = true;
+    apiFetch<OutletSettings>('/settings')
+      .then((s) => {
+        if (!activeReq) return;
+        setOutletInfo({ name: s.outlet_name, phone: s.outlet_phone || '' });
+      })
+      .catch(() => {
+        // ignore if role cannot read settings
+      });
+
+    const onOutletUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ outlet_name?: string; outlet_phone?: string }>).detail;
+      if (detail) {
+        setOutletInfo({
+          name: detail.outlet_name,
+          phone: detail.outlet_phone || '',
+        });
+      }
+    };
+    window.addEventListener('pos:outlet-updated', onOutletUpdated);
+    return () => {
+      activeReq = false;
+      window.removeEventListener('pos:outlet-updated', onOutletUpdated);
+    };
+  }, [user.id]);
+
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('pos_sidebar_hidden', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <div className="h-screen flex overflow-hidden bg-stone-50">
       <ApplicationSidebar
@@ -38,6 +88,10 @@ export const AppShellTemplate: React.FC<{
         onSelect={onSelect}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={toggleSidebar}
+        outletName={outletInfo.name}
+        outletPhone={outletInfo.phone}
       />
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <ApplicationHeader
@@ -46,9 +100,12 @@ export const AppShellTemplate: React.FC<{
           connected={connected}
           onLogout={onLogout}
           onOpenMobile={() => setMobileOpen(true)}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={toggleSidebar}
         />
         <main className="flex-1 overflow-y-auto p-4 md:p-6">{children}</main>
       </div>
+      <UpdateBanner />
     </div>
   );
 };
