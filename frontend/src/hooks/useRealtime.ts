@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { apiFetch, getToken } from '../lib/api';
+import { apiFetch, getApiBaseUrl, getToken } from '../lib/api';
 
 export interface RealtimeMsg {
   id: string;
@@ -36,7 +36,7 @@ export function useRealtime(onEvent: (msg: RealtimeMsg) => void) {
         });
         if (closed) return;
 
-        es = new EventSource(`/api/v1/events/stream?ticket=${encodeURIComponent(ticket)}`, {
+        es = new EventSource(`${getApiBaseUrl()}/api/v1/events/stream?ticket=${encodeURIComponent(ticket)}`, {
           withCredentials: true,
         });
         es.onopen = () => {
