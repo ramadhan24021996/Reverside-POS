@@ -1,4 +1,4 @@
-# POS Cafe & Resto Management System — Kopi Senja & Kitchen
+# Reverside POS — POS Cafe & Resto Management System
 
 Implementasi *end-to-end* sesuai **[PRD_POS_Cafe_Resto_v1.0.md](PRD_POS_Cafe_Resto_v1.0.md)**.
 
@@ -45,14 +45,74 @@ Password semua akun demo: `demo1234` (**wajib diganti / nonaktifkan dev seed di 
 | `inventory` | `INVENTORY` | Stok bahan, opname, supplier, resep |
 
 ## Default Keputusan Bisnis (Configurable di Menu Pengaturan)
-- Outlet awal: Single-outlet (`Kopi Senja & Kitchen`), skema siap multi-outlet.
-- Zona waktu: `Asia/Jakarta` (WIB).
-- Pajak & Service Charge: PPN **11%** + Service **5%** (bisa diubah ke 0% atau dimatikan).
-- Trigger potong stok resep: `PAYMENT_SUCCEEDED` (bisa diubah ke `ORDER_SUBMITTED`).
-- Kebijakan stok negatif: `WARN` (bisa diubah ke `BLOCK` atau `ALLOW`).
-- Loyalty points: 1 poin per Rp10.000 nett; nilai tukar Rp100/poin.
+- Outlet awal: Single-outlet (`Reverside POS`), nama & nomor telepon toko bisa diubah kapan pun di menu **Pengaturan → Identitas Outlet** (langsung tampil dinamis di bawah brand `Reverside POS`).
+- Tipe order: `DINE_IN` (wajib meja), `TAKEAWAY` (tanpa meja), dan `ONLINE` (channel Web/GoFood/GrabFood/ShopeeFood/WhatsApp + nomor referensi opsional).
+- Tampilan: **Light / Night mode** toggle di kanan top bar, **hide/show sidebar** di sebelah `Reverside POS`, dan animasi feedback **exaggeration** saat order berhasil/dibatalkan.
+- Desktop App: **Tauri v2** (`frontend/src-tauri/`) dengan dukungan URL server dinamis & plugin auto-updater (`tauri-plugin-updater`).
 
-## Menjalankan Unit Test Backend
+## Konfigurasi & Menjalankan di Windows
+
+### Opsi A — Menjalankan Full Stack POS di Windows (Docker Desktop)
+1. Install **Git for Windows** dan **Docker Desktop for Windows** (aktifkan backend **WSL 2**).
+2. Buka **PowerShell** lalu clone & siapkan environment:
+   ```powershell
+   git clone https://github.com/ramadhan24021996/Reverside-POS.git
+   cd Reverside-POS
+   Copy-Item .env.example .env
+   ```
+3. *(Opsional integrasi WhatsApp / Midtrans Sandbox)*:
+   - Salin `.env.gowa.example` menjadi `.env.gowa` dan isi secret yang kuat.
+   - Buat `.env.midtrans` berisi `PAYMENT_PROVIDER=midtrans`, `PAYMENT_ENV=sandbox`, dan `MIDTRANS_SANDBOX_SERVER_KEY=SB-Mid-server-...`.
+   - **Jangan** commit file `.env*` ke Git.
+4. Jalankan container:
+   ```powershell
+   docker compose up -d --build
+   ```
+5. Buka di browser:
+   - Frontend: `http://localhost:3000`
+   - Backend API: `http://localhost:8080/api/v1`
+   - Health / Ready: `http://localhost:8080/health` & `http://localhost:8080/ready`
+
+### Opsi B — Build Installer Desktop Windows (`.exe` / `.msi`) dengan Tauri v2
+1. Install prasyarat di Windows:
+   - **Node.js LTS** (`v20+`)
+   - **Rustup** (`https://rustup.rs`, toolchain `MSVC`)
+   - **Visual Studio Build Tools 2022** → centang *Desktop development with C++*
+   - **WebView2 Runtime** (biasanya sudah terpasang di Windows 10/11)
+2. Buka **PowerShell** di folder `frontend`:
+   ```powershell
+   cd Reverside-POS\frontend
+   npm ci
+   $env:VITE_API_BASE_URL="http://IP_SERVER_POS:8080"
+   npx @tauri-apps/cli@2 build
+   ```
+   *(Ganti `IP_SERVER_POS` dengan alamat server backend POS Anda, misalnya `http://127.0.0.1:8080` untuk lokal atau `https://pos.domainanda.com` untuk cloud.)*
+3. Jika auto-updater (`createUpdaterArtifacts: true`) aktif, set signing key terlebih dahulu:
+   ```powershell
+   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\reverside-pos.key" -Raw
+   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "<password_key_anda>"
+   npx @tauri-apps/cli@2 build
+   ```
+4. File installer `.exe` / `.msi` akan tersedia di:
+   - **NSIS `.exe`:** `frontend\src-tauri\target\release\bundle\nsis\Reverside POS_1.0.0_x64-setup.exe`
+   - **MSI `.msi`:** `frontend\src-tauri\target\release\bundle\msi\Reverside POS_1.0.0_x64_en-US.msi`
+5. Pastikan `CORS_ALLOWED_ORIGINS` pada backend server menyertakan origin Tauri:
+   ```env
+   CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,tauri://localhost,http://tauri.localhost,https://tauri.localhost
+   ```
+
+> **Alternatif Tanpa Install Rust/Visual Studio di PC Windows:** Jalankan workflow **Build Windows Desktop (Tauri)** pada tab **GitHub Actions** repositori ini untuk mengunduh `.exe` dan `.msi` langsung sebagai artifact.
+
+Panduan teknis desktop lengkap: [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md).
+
+## Menjalankan Pengujian
 ```bash
-docker run --rm -v "$(pwd)/backend:/app" -w /app rust:bookworm cargo test
+# Backend Rust unit tests
+docker run --rm -v "$(pwd)/backend:/app" -w /app rust:bookworm cargo test --lib --locked
+
+# Frontend Vitest + TypeScript check
+cd frontend && npm test && npx tsc --noEmit
+
+# Frontend Browser E2E (Playwright)
+cd frontend && npx playwright test
 ```

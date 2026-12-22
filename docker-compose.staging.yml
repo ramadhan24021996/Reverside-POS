@@ -1,0 +1,136 @@
+# DRAFT — Isolated Staging Stack for Reverside POS (Phase 33)
+# DO NOT DEPLOY without operator approval, dedicated domain/TLS, and staging secrets.
+# Zero overlap with active sandbox containers (pos-*), networks, or volumes.
+
+services:
+  staging_postgres:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    container_name: pos-staging-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "1.0"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+    environment:
+      POSTGRES_USER: ${STAGING_POSTGRES_USER:?Wajib set STAGING_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:?Wajib set STAGING_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${STAGING_POSTGRES_DB:-pos_staging}
+    volumes:
+      - pos_staging_pgdata:/var/lib/postgresql/data
+    networks:
+      - pos_staging_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  staging_backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: pos-staging-backend
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "1.0"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp
+    stop_grace_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+    environment:
+      APP_ENV: staging
+      DATABASE_URL: postgres://${STAGING_POSTGRES_USER:?Wajib set STAGING_POSTGRES_USER}:${STAGING_POSTGRES_PASSWORD:?Wajib set STAGING_POSTGRES_PASSWORD}@staging_postgres:5432/${STAGING_POSTGRES_DB:-pos_staging}
+      BIND_ADDR: 0.0.0.0:8080
+      ENABLE_DEV_SEED: "false"
+      COOKIE_SECURE: "true"
+      PAYMENT_PROVIDER: ${STAGING_PAYMENT_PROVIDER:-sandbox}
+      PAYMENT_ENV: sandbox
+      MIDTRANS_SANDBOX_SERVER_KEY: ${STAGING_MIDTRANS_SANDBOX_SERVER_KEY:-}
+      MIDTRANS_SANDBOX_CLIENT_KEY: ${STAGING_MIDTRANS_SANDBOX_CLIENT_KEY:-}
+      PAYMENT_WEBHOOK_SECRET: ${STAGING_PAYMENT_WEBHOOK_SECRET:?Wajib set STAGING_PAYMENT_WEBHOOK_SECRET}
+      CORS_ALLOWED_ORIGINS: ${STAGING_CORS_ALLOWED_ORIGINS:?Wajib set STAGING_CORS_ALLOWED_ORIGINS}
+      NOTIFICATION_WORKER_ENABLED: ${STAGING_NOTIFICATION_WORKER_ENABLED:-false}
+      GOWA_BASE_URL: http://pos-staging-gowa:3000
+      GOWA_BASIC_AUTH: ${STAGING_GOWA_BASIC_AUTH:-}
+      GOWA_WEBHOOK_SECRET: ${STAGING_GOWA_WEBHOOK_SECRET:-}
+      RUST_LOG: info,pos_backend=info
+    depends_on:
+      staging_postgres:
+        condition: service_healthy
+    networks:
+      - pos_staging_internal
+      - pos_staging_edge
+      - pos_staging_gowa_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  staging_frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: pos-staging-frontend
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.5"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      staging_backend:
+        condition: service_healthy
+    networks:
+      - pos_staging_edge
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  staging_proxy:
+    image: caddy:2-alpine
+    container_name: pos-staging-proxy
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.5"
+    ports:
+      - "127.0.0.1:18443:443"
+      - "127.0.0.1:18088:80"
+    volumes:
+      - pos_staging_caddy_data:/data
+      - pos_staging_caddy_config:/config
+    depends_on:
+      staging_frontend:
+        condition: service_healthy
+    networks:
+      - pos_staging_edge
+
+networks:
+  pos_staging_internal:
+    internal: true
+  pos_staging_gowa_internal:
+    internal: true
+  pos_staging_edge:
+    driver: bridge
+
+volumes:
+  pos_staging_pgdata:
+  pos_staging_caddy_data:
+  pos_staging_caddy_config:

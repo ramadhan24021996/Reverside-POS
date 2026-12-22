@@ -660,8 +660,8 @@ async fn check_payment_status(
             .execute(&mut *tx)
             .await?;
         }
-        ("PENDING" | "INITIATED", Some(InternalPaymentStatus::Failed | InternalPaymentStatus::Cancelled)) => {
-            let next_st = prov_status.internal_status.unwrap().as_str();
+        ("PENDING" | "INITIATED", Some(next @ (InternalPaymentStatus::Failed | InternalPaymentStatus::Cancelled))) => {
+            let next_st = next.as_str();
             sqlx::query(
                 "UPDATE payments SET status = $2, provider_transaction_id = COALESCE($3, provider_transaction_id), provider_status = $4, failure_reason = 'Pembayaran dibatalkan / gagal', updated_at = NOW() WHERE id = $1",
             )
@@ -808,11 +808,14 @@ async fn sandbox_simulate_callback(
         "status": req.outcome.to_uppercase(),
         "reason": req.reason,
     }))
-    .unwrap();
+    .map_err(|e| AppError::Internal(format!("Gagal membuat payload simulasi: {e}")))?;
     let sig = compute_hmac(&state.config.payment_webhook_secret, &payload_str);
 
     let mut headers = HeaderMap::new();
-    headers.insert("x-signature", sig.parse().unwrap());
+    let sig_hdr = sig
+        .parse()
+        .map_err(|_| AppError::Internal("Header signature simulasi tidak valid".to_string()))?;
+    headers.insert("x-signature", sig_hdr);
     process_webhook_inner(&state, &headers, &payload_str, Some(auth.user_id), Some(&auth.username)).await
 }
 
@@ -1051,8 +1054,8 @@ async fn midtrans_webhook(
             .execute(&mut *tx)
             .await?;
         }
-        ("PENDING" | "INITIATED", Some(InternalPaymentStatus::Failed | InternalPaymentStatus::Cancelled)) => {
-            let next_st = ev.internal_status.unwrap().as_str();
+        ("PENDING" | "INITIATED", Some(next @ (InternalPaymentStatus::Failed | InternalPaymentStatus::Cancelled))) => {
+            let next_st = next.as_str();
             sqlx::query(
                 "UPDATE payments SET status = $2, provider_transaction_id = COALESCE($3, provider_transaction_id), provider_status = $4, failure_reason = 'Pembayaran gagal / dibatalkan (Midtrans)', updated_at = NOW() WHERE id = $1",
             )
