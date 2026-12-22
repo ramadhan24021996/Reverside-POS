@@ -2,9 +2,11 @@ use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::services::audit::write_audit;
 use crate::services::gowa::{
-    compute_event_fingerprint, enqueue_notification_tx, normalize_device_jid, normalize_phone,
+    compute_event_fingerprint, enqueue_notification_tx, extract_valid_ack_ids,
+    normalize_device_jid, normalize_phone, resolve_webhook_device_identity, validate_device_id,
     validate_request_id, verify_gowa_body_signature, verify_gowa_timestamp,
-    verify_gowa_timestamp_signature, GowaClient, MAX_ACK_IDS_PER_EVENT, MAX_WEBHOOK_BODY_BYTES,
+    verify_gowa_timestamp_signature, GowaClient, WebhookDeviceIdentity, MAX_WEBHOOK_BODY_BYTES,
+    VALID_EVENTS,
 };
 use crate::AppState;
 use axum::{
@@ -115,6 +117,15 @@ async fn update_config(
         ));
     }
 
+    let validated_device_id: Option<String> = match req.device_id.as_deref() {
+        Some(raw) => Some(validate_device_id(raw).ok_or_else(|| {
+            AppError::bad_request(
+                "Format device_id tidak valid (1-80 karakter alfanumerik, '.', '_', '-', ':', tanpa '/' atau '..')",
+            )
+        })?),
+        None => None,
+    };
+
     let cleaned_jid: Option<String> = match req.device_jid.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             Some(normalize_device_jid(raw).ok_or_else(|| {
@@ -124,16 +135,46 @@ async fn update_config(
         _ => None,
     };
 
-    let cleaned_recipients: Option<Vec<String>> = req.allowed_test_recipients.map(|list| {
-        list.into_iter()
-            .filter_map(|p| normalize_phone(&p))
-            .collect()
-    });
-    let cleaned_low_stock = req
-        .low_stock_recipient
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .and_then(normalize_phone);
+    // H-04: Strictly reject malformed phone numbers instead of silently dropping them.
+    let cleaned_recipients: Option<Vec<String>> = match req.allowed_test_recipients {
+        Some(list) => {
+            let mut out = Vec::with_capacity(list.len());
+            for raw in list {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let norm = normalize_phone(&raw).ok_or_else(|| {
+                    AppError::bad_request("Salah satu nomor pada allowed_test_recipients tidak valid")
+                })?;
+                if !out.contains(&norm) {
+                    out.push(norm);
+                }
+            }
+            Some(out)
+        }
+        None => None,
+    };
+
+    let cleaned_low_stock: Option<String> = match req.low_stock_recipient.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(normalize_phone(raw).ok_or_else(|| {
+            AppError::bad_request("Format low_stock_recipient tidak valid (gunakan nomor 8-16 digit)")
+        })?),
+        _ => None,
+    };
+
+    if let Some(ref ev_map) = req.events_enabled {
+        let Some(obj) = ev_map.as_object() else {
+            return Err(AppError::bad_request("events_enabled harus berupa objek JSON"));
+        };
+        for (k, v) in obj {
+            if !VALID_EVENTS.contains(&k.as_str()) {
+                return Err(AppError::bad_request(format!("Event tidak dikenal pada events_enabled: {k}")));
+            }
+            if !v.is_boolean() {
+                return Err(AppError::bad_request(format!("Nilai events_enabled.{k} harus boolean")));
+            }
+        }
+    }
 
     let mut tx = state.pool.begin().await?;
     sqlx::query(
@@ -161,7 +202,7 @@ async fn update_config(
         "#,
     )
     .bind(auth.outlet_id)
-    .bind(req.device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(validated_device_id.as_deref())
     .bind(cleaned_jid.as_deref())
     .bind(req.enabled)
     .bind(cleaned_recipients.as_deref())
@@ -181,7 +222,7 @@ async fn update_config(
         Some(&auth.outlet_id.to_string()),
         "SUCCESS",
         None,
-        Some(json!({ "enabled": req.enabled, "device_id": req.device_id, "device_jid_set": cleaned_jid.is_some() })),
+        Some(json!({ "enabled": req.enabled, "device_id": validated_device_id, "device_jid_set": cleaned_jid.is_some() })),
     )
     .await?;
 
@@ -307,7 +348,7 @@ async fn test_connection(
             "ORDER_CREATED",
             phone,
             json!({
-                "outlet_name": "Kopi Senja & Kitchen (SANDBOX TEST)",
+                "outlet_name": "Reverside POS (SANDBOX TEST)",
                 "order_number": "TEST-PING",
                 "total_amount": "0"
             }),
@@ -580,38 +621,57 @@ async fn receive_gowa_webhook(
         .ok_or_else(|| AppError::bad_request("Field event wajib ada"))?
         .to_string();
 
-    // Validate ACK ids bounds early before enqueueing into inbox
+    // H-02: Reject empty, whitespace-only, or oversized `payload.ids` early for `message.ack`
     if event_name == "message.ack" {
-        if let Some(ids) = payload.get("payload").and_then(|p| p.get("ids")).and_then(|v| v.as_array()) {
-            if ids.len() > MAX_ACK_IDS_PER_EVENT {
-                return Err(AppError::bad_request(format!(
-                    "Jumlah payload.ids melebihi batas maksimum {MAX_ACK_IDS_PER_EVENT}"
-                )));
-            }
-        }
+        let Some(ids) = payload
+            .get("payload")
+            .and_then(|p| p.get("ids"))
+            .and_then(|v| v.as_array())
+        else {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(AppError::bad_request("payload.ids wajib berupa array pada event message.ack"));
+        };
+        extract_valid_ack_ids(ids).map_err(|msg| {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            AppError::bad_request(msg)
+        })?;
     }
 
-    // GOWA-001 & GOWA-002: GOWA v10.7.0 sends `device_jid` (from event_receipt.go)
-    let raw_jid = payload
-        .get("device_jid")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
-            AppError::bad_request("Field device_jid wajib ada pada payload GOWA v10.7.0")
-        })?;
-
-    let norm_jid = normalize_device_jid(raw_jid).ok_or_else(|| {
+    // GOWA-001..003 & M-03: Deterministic device resolution without wildcard/LIMIT 1.
+    // `message.ack` and non-device events strictly require `device_jid`.
+    // Device lifecycle events (`device.connected`, `device.disconnected`, `device.paired`,
+    // `device.logged_out`, `device.temporary_ban`) may fall back to unique `device_id` when
+    // `device_jid` is absent/empty (matching GOWA `event_device.go`).
+    let identity = resolve_webhook_device_identity(&event_name, &payload).map_err(|msg| {
         state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
-        AppError::bad_request("Format device_jid tidak valid")
+        AppError::bad_request(msg)
     })?;
 
-    // Deterministic unique lookup (NO LIMIT 1, NO NULL wildcard)
-    let mapping = sqlx::query(
-        "SELECT outlet_id, device_id, enabled FROM whatsapp_device_configs WHERE device_jid = $1",
-    )
-    .bind(&norm_jid)
-    .fetch_all(&state.pool)
-    .await?;
+    let (mapping, expected_device_id, lookup_key) = match &identity {
+        WebhookDeviceIdentity::ByJid {
+            device_jid,
+            expected_device_id,
+        } => (
+            sqlx::query(
+                "SELECT outlet_id, device_id, enabled FROM whatsapp_device_configs WHERE device_jid = $1",
+            )
+            .bind(device_jid)
+            .fetch_all(&state.pool)
+            .await?,
+            expected_device_id.clone(),
+            device_jid.clone(),
+        ),
+        WebhookDeviceIdentity::ByDeviceId { device_id } => (
+            sqlx::query(
+                "SELECT outlet_id, device_id, enabled FROM whatsapp_device_configs WHERE device_id = $1",
+            )
+            .bind(device_id)
+            .fetch_all(&state.pool)
+            .await?,
+            Some(device_id.clone()),
+            format!("device_id:{device_id}"),
+        ),
+    };
 
     if mapping.is_empty() {
         state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
@@ -622,9 +682,9 @@ async fn receive_gowa_webhook(
             Some("gowa-webhook"),
             "integration.whatsapp.unknown_device",
             "WEBHOOK",
-            Some(&norm_jid),
+            Some(&lookup_key),
             "DENIED",
-            Some("device_jid tidak terdaftar pada outlet mana pun"),
+            Some("device_jid/device_id tidak terdaftar pada outlet mana pun"),
             Some(json!({ "request_id": request_id, "event": event_name })),
         )
         .await;
@@ -632,12 +692,37 @@ async fn receive_gowa_webhook(
     }
     if mapping.len() > 1 {
         state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
-        return Err(AppError::conflict("Pemetaan device_jid ambigu (lebih dari satu outlet)"));
+        return Err(AppError::conflict("Pemetaan perangkat GOWA ambigu (lebih dari satu outlet)"));
     }
 
     let outlet_id: Uuid = mapping[0].get("outlet_id");
     let device_id: String = mapping[0].get("device_id");
-    let fingerprint = compute_event_fingerprint(&event_name, &norm_jid, ts_header, &raw_body);
+    if let Some(exp_id) = expected_device_id {
+        if exp_id != device_id {
+            state.integration_metrics.webhook_rejected.fetch_add(1, Ordering::Relaxed);
+            let _ = write_audit(
+                &state.pool,
+                Some(outlet_id),
+                None,
+                Some("gowa-webhook"),
+                "integration.whatsapp.device_mismatch",
+                "WEBHOOK",
+                Some(&lookup_key),
+                "DENIED",
+                Some("device_id tidak cocok dengan pemetaan device_jid"),
+                Some(json!({ "request_id": request_id, "event": event_name, "claimed_device_id": exp_id })),
+            )
+            .await;
+            return Err(AppError::conflict("device_id tidak cocok dengan pemetaan device_jid"));
+        }
+    }
+
+    let fingerprint = compute_event_fingerprint(
+        &event_name,
+        &identity.fingerprint_key(),
+        ts_header,
+        &raw_body,
+    );
 
     state.integration_metrics.webhook_received.fetch_add(1, Ordering::Relaxed);
 

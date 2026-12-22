@@ -1,6 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::models::domain::convert_unit_quantity;
-use crate::services::gowa::enqueue_notification_tx;
+use crate::services::gowa::{configured_max_attempts, enqueue_notification_tx};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde_json::json;
@@ -139,7 +139,7 @@ pub async fn apply_movement_tx(
                         "min_stock": min_stock.to_string(),
                         "warning": w,
                     }),
-                    5,
+                    configured_max_attempts(),
                 )
                 .await?;
             }

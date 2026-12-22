@@ -15,8 +15,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-pos_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_dev_password_only}
       TZ: Asia/Jakarta
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    # H-08: No host port exposed; accessible solely via internal network `pos_internal`.
+    # Admin/backup access uses `docker exec pos-postgres psql / pg_dump`.
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -33,8 +33,17 @@ services:
       dockerfile: Dockerfile
     container_name: pos-backend
     restart: unless-stopped
+    stop_grace_period: 15s
     mem_limit: 512m
     cpus: "1.0"
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     logging:
       driver: "json-file"
       options:
@@ -43,6 +52,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # M-02: Reuse existing .env.gowa (mode 600, gitignored) as single source of truth for GOWA credentials
+    env_file:
+      - path: .env.gowa
+        required: true
     environment:
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: postgres://${POSTGRES_USER:-pos_user}:${POSTGRES_PASSWORD:-change_me_dev_password_only}@postgres:5432/${POSTGRES_DB:-pos_cafe_resto}
@@ -50,7 +63,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info,pos_backend=debug}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev_sandbox_webhook_secret_change_in_prod}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,tauri://localhost,http://tauri.localhost,https://tauri.localhost}
       ENABLE_DEV_SEED: ${ENABLE_DEV_SEED:-true}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       ALLOW_LEGACY_SSE_QUERY_TOKEN: ${ALLOW_LEGACY_SSE_QUERY_TOKEN:-false}
@@ -59,9 +72,7 @@ services:
       ADMIN_RATE_LIMIT_MAX: ${ADMIN_RATE_LIMIT_MAX:-30}
       ADMIN_RATE_LIMIT_WINDOW_SECS: ${ADMIN_RATE_LIMIT_WINDOW_SECS:-60}
       OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-1000}
-      GOWA_BASE_URL: ${GOWA_BASE_URL:-}
-      GOWA_BASIC_AUTH: ${GOWA_BASIC_AUTH:-}
-      GOWA_WEBHOOK_SECRET: ${GOWA_WEBHOOK_SECRET:-}
+      GOWA_BASE_URL: ${GOWA_BASE_URL:-http://pos-gowa-sandbox:3000}
       GOWA_WEBHOOK_TOLERANCE_SECS: ${GOWA_WEBHOOK_TOLERANCE_SECS:-300}
       GOWA_TIMEOUT_SECS: ${GOWA_TIMEOUT_SECS:-10}
       GOWA_MAX_ATTEMPTS: ${GOWA_MAX_ATTEMPTS:-5}
@@ -73,6 +84,7 @@ services:
     networks:
       - pos_internal
       - pos_edge
+      - pos_gowa_internal
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
       interval: 10s
@@ -112,6 +124,9 @@ networks:
     internal: true
   pos_edge:
     driver: bridge
+  pos_gowa_internal:
+    external: true
+    name: pos_gowa_internal
 
 volumes:
   postgres_data:

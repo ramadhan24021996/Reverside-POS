@@ -6,13 +6,14 @@ use pos_backend::{
     realtime::{RealtimeHub, SseTicketStore},
     routes,
     services::{
-        audit::run_outbox_dispatcher,
-        gowa::{run_notification_worker, GowaClient, IntegrationMetrics},
+        audit::run_outbox_dispatcher_with_shutdown,
+        gowa::{configure_max_attempts, run_notification_worker, GowaClient, IntegrationMetrics},
     },
     AppState,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -81,29 +82,41 @@ async fn main() {
         config.admin_rate_limit_window_secs,
     );
 
+    // H-05: Publish canonical retry limit from Config for all transactional enqueue callers
+    configure_max_attempts(config.gowa_max_attempts);
+
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    // Core transactional outbox dispatcher
+    // Core transactional outbox dispatcher (managed JoinHandle for graceful shutdown — H-06)
     let outbox_pool = pool.clone();
     let outbox_realtime = realtime.clone();
     let outbox_poll_ms = config.outbox_poll_interval_ms;
-    tokio::spawn(async move {
-        run_outbox_dispatcher(outbox_pool, outbox_realtime, outbox_poll_ms).await;
+    let outbox_shutdown_rx = shutdown_rx.clone();
+    let outbox_handle = tokio::spawn(async move {
+        run_outbox_dispatcher_with_shutdown(
+            outbox_pool,
+            outbox_realtime,
+            outbox_poll_ms,
+            outbox_shutdown_rx,
+        )
+        .await;
     });
 
     let integration_metrics = Arc::new(IntegrationMetrics::default());
 
-    // Isolated GOWA WhatsApp notification + webhook inbox worker (failure-isolated from POS requests)
-    if config.notification_worker_enabled {
+    // Isolated GOWA WhatsApp notification + webhook inbox worker (managed JoinHandle — H-06)
+    let notif_handle = if config.notification_worker_enabled {
         let notif_pool = pool.clone();
         let gowa_client = GowaClient::from_config(&config);
         let worker_metrics = integration_metrics.clone();
         let poll_ms = config.notification_poll_interval_ms;
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             run_notification_worker(notif_pool, gowa_client, worker_metrics, poll_ms, shutdown_rx)
                 .await;
-        });
-    }
+        }))
+    } else {
+        None
+    };
 
     let state = AppState {
         pool,
@@ -123,12 +136,59 @@ async fn main() {
     tracing::info!("POS Backend berjalan di http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind port");
+    let shutdown_tx_sig = shutdown_tx.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("Menerima sinyal shutdown, menghentikan worker dengan aman...");
-            let _ = shutdown_tx.send(true);
+            shutdown_signal().await;
+            tracing::info!("Menerima sinyal shutdown (SIGINT/SIGTERM), menghentikan server dan worker...");
+            let _ = shutdown_tx_sig.send(true);
         })
         .await
         .expect("server error");
+
+    // Ensure workers are signaled even if serve() exited early
+    let _ = shutdown_tx.send(true);
+
+    // H-06: Bounded await on all managed worker JoinHandles
+    let drain_timeout = Duration::from_secs(10);
+    match tokio::time::timeout(drain_timeout, outbox_handle).await {
+        Ok(Ok(())) => tracing::info!("Outbox dispatcher berhenti dengan bersih"),
+        Ok(Err(e)) => tracing::error!(error = %e, "Outbox dispatcher panic saat shutdown"),
+        Err(_) => tracing::warn!("Timeout menunggu outbox dispatcher berhenti"),
+    }
+    if let Some(handle) = notif_handle {
+        match tokio::time::timeout(drain_timeout, handle).await {
+            Ok(Ok(())) => tracing::info!("Notification & inbox worker berhenti dengan bersih"),
+            Ok(Err(e)) => tracing::error!(error = %e, "Notification & inbox worker panic saat shutdown"),
+            Err(_) => tracing::warn!("Timeout menunggu notification & inbox worker berhenti"),
+        }
+    }
+    tracing::info!("POS Backend shutdown selesai");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Gagal memasang handler SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("Sinyal SIGINT diterima"),
+        _ = terminate => tracing::info!("Sinyal SIGTERM diterima"),
+    }
 }

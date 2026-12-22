@@ -8,10 +8,25 @@ use rand::Rng;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use uuid::Uuid;
+
+static CONFIGURED_MAX_ATTEMPTS: AtomicI32 = AtomicI32::new(crate::config::DEFAULT_GOWA_MAX_ATTEMPTS);
+
+/// Configure canonical retry limit once at startup from `Config::gowa_max_attempts` (H-05).
+pub fn configure_max_attempts(max_attempts: i32) {
+    CONFIGURED_MAX_ATTEMPTS.store(
+        crate::config::clamp_gowa_max_attempts(max_attempts),
+        Ordering::Relaxed,
+    );
+}
+
+/// Canonical retry limit shared by `pos_hub.rs`, `inventory.rs`, and `integrations.rs` (H-05).
+pub fn configured_max_attempts() -> i32 {
+    CONFIGURED_MAX_ATTEMPTS.load(Ordering::Relaxed)
+}
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -26,6 +41,110 @@ pub const VALID_EVENTS: [&str; 5] = [
 pub const MAX_ACK_IDS_PER_EVENT: usize = 100;
 pub const MAX_WEBHOOK_REQUEST_ID_LEN: usize = 120;
 pub const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024; // 256 KB
+pub const MAX_DEVICE_ID_LEN: usize = 80;
+
+pub const DEVICE_LIFECYCLE_EVENTS: [&str; 5] = [
+    "device.connected",
+    "device.disconnected",
+    "device.paired",
+    "device.logged_out",
+    "device.temporary_ban",
+];
+
+/// Returns true for GOWA device lifecycle events that may omit `device_jid`
+/// when no JID is currently bound (e.g. `device.disconnected`, pre-save `device.paired`,
+/// or `device.logged_out`).
+pub fn is_device_lifecycle_event(event_name: &str) -> bool {
+    DEVICE_LIFECYCLE_EVENTS.contains(&event_name.trim())
+}
+
+/// Validate a GOWA slot `device_id` (bounded safe identifier, no path traversal or whitespace).
+pub fn validate_device_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_DEVICE_ID_LEN {
+        return None;
+    }
+    if trimmed.contains("..") {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Deterministic identity extracted from an inbound GOWA webhook payload (M-03).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookDeviceIdentity {
+    ByJid {
+        device_jid: String,
+        expected_device_id: Option<String>,
+    },
+    ByDeviceId {
+        device_id: String,
+    },
+}
+
+impl WebhookDeviceIdentity {
+    /// Deterministic key string used for replay fingerprinting.
+    pub fn fingerprint_key(&self) -> String {
+        match self {
+            Self::ByJid { device_jid, .. } => device_jid.clone(),
+            Self::ByDeviceId { device_id } => format!("device_id:{device_id}"),
+        }
+    }
+}
+
+/// Resolve how an inbound GOWA webhook payload must be mapped to a registered outlet device.
+/// - If `device_jid` is present and non-empty: normalize and resolve by unique `device_jid`
+///   (and cross-check `device_id` when also supplied on device lifecycle events).
+/// - If `device_jid` is absent/empty:
+///   - Only permitted for device lifecycle events (`device.connected`, `device.disconnected`,
+///     `device.paired`, `device.logged_out`, `device.temporary_ban`), requiring a valid `device_id`.
+///   - Non-device events (e.g. `message.ack`, `message`) strictly require `device_jid`.
+pub fn resolve_webhook_device_identity(
+    event_name: &str,
+    payload: &Value,
+) -> Result<WebhookDeviceIdentity, &'static str> {
+    let raw_jid = payload
+        .get("device_jid")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let raw_device_id = payload
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let validated_device_id = match raw_device_id {
+        Some(raw) => Some(
+            validate_device_id(raw)
+                .ok_or("Format device_id tidak valid")?,
+        ),
+        None => None,
+    };
+
+    if let Some(jid) = raw_jid {
+        let norm_jid = normalize_device_jid(jid).ok_or("Format device_jid tidak valid")?;
+        return Ok(WebhookDeviceIdentity::ByJid {
+            device_jid: norm_jid,
+            expected_device_id: validated_device_id,
+        });
+    }
+
+    if is_device_lifecycle_event(event_name) {
+        let device_id = validated_device_id
+            .ok_or("Field device_jid atau device_id wajib ada pada event device.*")?;
+        return Ok(WebhookDeviceIdentity::ByDeviceId { device_id });
+    }
+
+    Err("Field device_jid wajib ada pada payload event ini")
+}
 
 /// Lightweight runtime observability counters (GOWA-017, §15).
 #[derive(Default)]
@@ -139,6 +258,43 @@ impl ReceiptType {
             Self::Unknown => "unknown",
         }
     }
+
+    /// Strict monotonic precedence order (H-03):
+    /// `unknown` (0) < `delivered` (1) < `read-self` (2) < `read` (3) < `played` (4).
+    /// Prevents late `read`/`read-self`/`delivered` events from overwriting a higher receipt status.
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Delivered => 1,
+            Self::ReadSelf => 2,
+            Self::Read => 3,
+            Self::Played => 4,
+        }
+    }
+
+    pub fn can_advance_from(&self, current_raw: Option<&str>) -> bool {
+        let current = current_raw.map(Self::parse).unwrap_or(Self::Unknown);
+        self.rank() > current.rank()
+    }
+}
+
+/// Extract valid non-empty trimmed message IDs from a `message.ack` `payload.ids` array (H-02).
+/// Never fabricates synthetic IDs.
+pub fn extract_valid_ack_ids(ids: &[Value]) -> Result<Vec<String>, &'static str> {
+    if ids.len() > MAX_ACK_IDS_PER_EVENT {
+        return Err("TOO_MANY_ACK_IDS: melebihi batas maksimum per event");
+    }
+    let cleaned: Vec<String> = ids
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    if cleaned.is_empty() {
+        return Err("EMPTY_ACK_IDS: payload.ids tidak mengandung message ID yang valid");
+    }
+    Ok(cleaned)
 }
 
 /// Exponential backoff with equal jitter (1s -> 2s -> 4s -> 8s ... capped at 60s).
@@ -246,7 +402,7 @@ pub fn render_message_template(event_type: &str, payload: &Value) -> Result<Stri
         return Err("Tipe event notifikasi tidak dikenal");
     }
     let order_no = payload.get("order_number").and_then(|v| v.as_str()).unwrap_or("-");
-    let outlet = payload.get("outlet_name").and_then(|v| v.as_str()).unwrap_or("Kopi Senja & Kitchen");
+    let outlet = payload.get("outlet_name").and_then(|v| v.as_str()).unwrap_or("Reverside POS");
     let total = payload.get("total_amount").and_then(|v| v.as_str()).unwrap_or("0");
     let receipt_no = payload.get("receipt_number").and_then(|v| v.as_str()).unwrap_or("-");
     let ing_name = payload.get("ingredient_name").and_then(|v| v.as_str()).unwrap_or("-");
@@ -861,18 +1017,12 @@ async fn apply_inbox_event_tx(
             .and_then(|v| v.as_array())
             .ok_or_else(|| "INVALID_ACK_IDS: payload.ids harus berupa array".to_string())?;
 
-        if ids_arr.len() > MAX_ACK_IDS_PER_EVENT {
-            return Err(format!("TOO_MANY_ACK_IDS: melebihi batas {MAX_ACK_IDS_PER_EVENT}"));
-        }
+        let valid_ids = extract_valid_ack_ids(ids_arr).map_err(|e| e.to_string())?;
 
         // Only update known receipt types; unknown leaves status intact (§7.2)
         if rt != ReceiptType::Unknown {
-            for id_val in ids_arr {
-                let Some(msg_id) = id_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-
-                // Strict outlet + device scoped monotonic update!
+            for msg_id in valid_ids {
+                // Strict outlet + device scoped monotonic update (H-03: never downgrade played -> read -> read-self -> delivered)
                 let outbox_ids: Vec<Uuid> = match rt {
                     ReceiptType::Delivered => sqlx::query_scalar(
                         r#"
@@ -888,7 +1038,7 @@ async fn apply_inbox_event_tx(
                         RETURNING outbox_id
                         "#,
                     )
-                    .bind(msg_id)
+                    .bind(&msg_id)
                     .bind(oid)
                     .bind(dev)
                     .fetch_all(&mut *tx)
@@ -898,7 +1048,11 @@ async fn apply_inbox_event_tx(
                         r#"
                         UPDATE notification_logs
                         SET delivery_status = 'DELIVERED',
-                            receipt_type = $4,
+                            receipt_type = CASE
+                                WHEN receipt_type = 'played' THEN 'played'
+                                WHEN receipt_type = 'read' AND $4 = 'read-self' THEN 'read'
+                                ELSE $4
+                            END,
                             delivered_at = COALESCE(delivered_at, NOW()),
                             read_at = COALESCE(read_at, NOW()),
                             updated_at = NOW()
@@ -909,7 +1063,7 @@ async fn apply_inbox_event_tx(
                         RETURNING outbox_id
                         "#,
                     )
-                    .bind(msg_id)
+                    .bind(&msg_id)
                     .bind(oid)
                     .bind(dev)
                     .bind(rt.as_str())
@@ -931,7 +1085,7 @@ async fn apply_inbox_event_tx(
                         RETURNING outbox_id
                         "#,
                     )
-                    .bind(msg_id)
+                    .bind(&msg_id)
                     .bind(oid)
                     .bind(dev)
                     .fetch_all(&mut *tx)
@@ -963,7 +1117,11 @@ async fn apply_inbox_event_tx(
                                 r#"
                                 UPDATE notification_outbox
                                 SET status = 'DELIVERED',
-                                    last_receipt_type = $3,
+                                    last_receipt_type = CASE
+                                        WHEN last_receipt_type = 'played' THEN 'played'
+                                        WHEN last_receipt_type = 'read' AND $3 = 'read-self' THEN 'read'
+                                        ELSE $3
+                                    END,
                                     delivered_at = COALESCE(delivered_at, NOW()),
                                     read_at = COALESCE(read_at, NOW())
                                 WHERE id = $1 AND outlet_id = $2 AND status IN ('SENT', 'DELIVERED')
@@ -1007,6 +1165,14 @@ async fn apply_inbox_event_tx(
                 );
             }
         }
+    } else if is_device_lifecycle_event(event_name) {
+        tracing::info!(
+            request_id = %request_id,
+            outlet_id = ?outlet_id,
+            device_id = ?device_id,
+            event_name = %event_name,
+            "Processed GOWA device lifecycle event"
+        );
     }
 
     sqlx::query(
@@ -1298,5 +1464,130 @@ mod tests {
         .unwrap();
         assert!(msg.contains("ORD-1"));
         assert!(render_message_template("UNKNOWN", &json!({})).is_err());
+    }
+
+    #[test]
+    fn test_validate_device_id() {
+        assert_eq!(validate_device_id("pos-sandbox-1"), Some("pos-sandbox-1".to_string()));
+        assert_eq!(validate_device_id("outlet_01.wa:1"), Some("outlet_01.wa:1".to_string()));
+        assert!(validate_device_id("").is_none());
+        assert!(validate_device_id("../etc/passwd").is_none());
+        assert!(validate_device_id("a/b").is_none());
+        assert!(validate_device_id("bad id").is_none());
+        assert!(validate_device_id(&"x".repeat(81)).is_none());
+    }
+
+    #[test]
+    fn test_device_lifecycle_event_contract() {
+        for ev in [
+            "device.connected",
+            "device.disconnected",
+            "device.paired",
+            "device.logged_out",
+            "device.temporary_ban",
+        ] {
+            assert!(is_device_lifecycle_event(ev), "{ev} harus dikenali sebagai device event");
+        }
+        assert!(!is_device_lifecycle_event("message.ack"));
+        assert!(!is_device_lifecycle_event("message"));
+        assert!(!is_device_lifecycle_event("unknown.event"));
+    }
+
+    #[test]
+    fn test_resolve_webhook_device_identity_scenarios() {
+        // 1. device.connected with device_jid -> ByJid
+        let p = json!({ "event": "device.connected", "device_jid": "628111:1@s.whatsapp.net", "device_id": "pos-sandbox-1" });
+        assert_eq!(
+            resolve_webhook_device_identity("device.connected", &p),
+            Ok(WebhookDeviceIdentity::ByJid {
+                device_jid: "628111@s.whatsapp.net".to_string(),
+                expected_device_id: Some("pos-sandbox-1".to_string()),
+            })
+        );
+
+        // 2. device.disconnected without device_jid -> ByDeviceId fallback
+        let p = json!({ "event": "device.disconnected", "device_id": "pos-sandbox-1" });
+        assert_eq!(
+            resolve_webhook_device_identity("device.disconnected", &p),
+            Ok(WebhookDeviceIdentity::ByDeviceId {
+                device_id: "pos-sandbox-1".to_string(),
+            })
+        );
+
+        // 3. device.paired with empty device_jid -> ByDeviceId fallback
+        let p = json!({ "event": "device.paired", "device_jid": "", "device_id": "pos-sandbox-1" });
+        assert_eq!(
+            resolve_webhook_device_identity("device.paired", &p),
+            Ok(WebhookDeviceIdentity::ByDeviceId {
+                device_id: "pos-sandbox-1".to_string(),
+            })
+        );
+
+        // 4. device.logged_out with neither device_jid nor device_id -> rejected
+        let p = json!({ "event": "device.logged_out" });
+        assert!(resolve_webhook_device_identity("device.logged_out", &p).is_err());
+
+        // 5. device.disconnected with invalid device_id -> rejected
+        let p = json!({ "event": "device.disconnected", "device_id": "../evil" });
+        assert!(resolve_webhook_device_identity("device.disconnected", &p).is_err());
+
+        // 6. message.ack WITHOUT device_jid (even if device_id supplied) -> strictly rejected
+        let p = json!({ "event": "message.ack", "device_id": "pos-sandbox-1", "payload": { "ids": ["m1"] } });
+        assert!(resolve_webhook_device_identity("message.ack", &p).is_err());
+
+        // 7. device.connected with malformed device_jid -> rejected
+        let p = json!({ "event": "device.connected", "device_jid": "not-a-jid" });
+        assert!(resolve_webhook_device_identity("device.connected", &p).is_err());
+    }
+
+    #[test]
+    fn test_device_id_fingerprint_distinct_from_jid() {
+        let by_id = WebhookDeviceIdentity::ByDeviceId {
+            device_id: "pos-sandbox-1".to_string(),
+        };
+        let by_jid = WebhookDeviceIdentity::ByJid {
+            device_jid: "628111@s.whatsapp.net".to_string(),
+            expected_device_id: Some("pos-sandbox-1".to_string()),
+        };
+        let fp1 = compute_event_fingerprint("device.disconnected", &by_id.fingerprint_key(), "1766200000", "{}");
+        let fp2 = compute_event_fingerprint("device.disconnected", &by_jid.fingerprint_key(), "1766200000", "{}");
+        assert_ne!(fp1, fp2);
+    }
+
+    #[test]
+    fn test_receipt_monotonicity_precedence() {
+        assert!(ReceiptType::Delivered.can_advance_from(None));
+        assert!(ReceiptType::Read.can_advance_from(Some("delivered")));
+        assert!(!ReceiptType::Delivered.can_advance_from(Some("read")));
+        assert!(!ReceiptType::Read.can_advance_from(Some("played")));
+        assert!(!ReceiptType::ReadSelf.can_advance_from(Some("played")));
+        assert!(!ReceiptType::ReadSelf.can_advance_from(Some("read")));
+        assert!(ReceiptType::Played.can_advance_from(Some("read")));
+        assert!(!ReceiptType::Read.can_advance_from(Some("read")));
+    }
+
+    #[test]
+    fn test_extract_valid_ack_ids() {
+        assert!(extract_valid_ack_ids(&[]).is_err());
+        assert!(extract_valid_ack_ids(&[json!(""), json!("   ")]).is_err());
+        assert!(extract_valid_ack_ids(&[json!(123), json!(null)]).is_err());
+        assert_eq!(
+            extract_valid_ack_ids(&[json!("  "), json!(" 3EB01 "), json!("3EB02")]),
+            Ok(vec!["3EB01".to_string(), "3EB02".to_string()])
+        );
+        let too_many: Vec<Value> = (0..=MAX_ACK_IDS_PER_EVENT).map(|i| json!(format!("m-{i}"))).collect();
+        assert!(extract_valid_ack_ids(&too_many).is_err());
+    }
+
+    #[test]
+    fn test_configured_max_attempts() {
+        configure_max_attempts(7);
+        assert_eq!(configured_max_attempts(), 7);
+        configure_max_attempts(0);
+        assert_eq!(configured_max_attempts(), crate::config::MIN_GOWA_MAX_ATTEMPTS);
+        configure_max_attempts(50);
+        assert_eq!(configured_max_attempts(), crate::config::MAX_GOWA_MAX_ATTEMPTS);
+        configure_max_attempts(crate::config::DEFAULT_GOWA_MAX_ATTEMPTS);
+        assert_eq!(configured_max_attempts(), 5);
     }
 }

@@ -62,7 +62,7 @@ services:
 networks:
   pos_gowa_internal:
     name: pos_gowa_internal
-    internal: true
+    external: true
   gowa_egress:
     driver: bridge
 

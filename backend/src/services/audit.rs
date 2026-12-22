@@ -73,12 +73,31 @@ where
 
 /// Background transactional outbox dispatcher with bounded retry and dead-letter handling.
 pub async fn run_outbox_dispatcher(pool: PgPool, realtime: RealtimeHub, poll_interval_ms: u64) {
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    run_outbox_dispatcher_with_shutdown(pool, realtime, poll_interval_ms, rx).await;
+}
+
+/// Outbox dispatcher variant supporting coordinated graceful shutdown (H-06).
+pub async fn run_outbox_dispatcher_with_shutdown(
+    pool: PgPool,
+    realtime: RealtimeHub,
+    poll_interval_ms: u64,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     let interval = Duration::from_millis(poll_interval_ms.max(250));
     loop {
         if let Err(e) = dispatch_pending_batch(&pool, &realtime).await {
             tracing::warn!(error = %e, "Outbox dispatcher batch error");
         }
-        tokio::time::sleep(interval).await;
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {}
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    tracing::info!("Outbox dispatcher shutting down gracefully");
+                    break;
+                }
+            }
+        }
     }
 }
 

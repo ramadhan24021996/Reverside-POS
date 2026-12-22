@@ -2,6 +2,13 @@ use std::env;
 
 pub const DEFAULT_DEV_DB_PASSWORD: &str = "change_me_dev_password_only";
 pub const DEFAULT_DEV_WEBHOOK_SECRET: &str = "dev_sandbox_webhook_secret_change_in_prod";
+pub const DEFAULT_GOWA_MAX_ATTEMPTS: i32 = 5;
+pub const MIN_GOWA_MAX_ATTEMPTS: i32 = 1;
+pub const MAX_GOWA_MAX_ATTEMPTS: i32 = 20;
+
+pub fn clamp_gowa_max_attempts(val: i32) -> i32 {
+    val.clamp(MIN_GOWA_MAX_ATTEMPTS, MAX_GOWA_MAX_ATTEMPTS)
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -27,6 +34,15 @@ pub struct Config {
     pub gowa_max_attempts: i32,
     pub notification_poll_interval_ms: u64,
     pub notification_worker_enabled: bool,
+    pub payment_provider: String,
+    pub payment_env: String,
+    pub midtrans_sandbox_server_key: String,
+    pub midtrans_sandbox_client_key: String,
+    pub midtrans_production_server_key: String,
+    pub midtrans_production_client_key: String,
+    pub midtrans_api_base_url: Option<String>,
+    pub midtrans_http_timeout_secs: u64,
+    pub midtrans_payment_expiry_mins: i64,
 }
 
 impl Config {
@@ -34,8 +50,53 @@ impl Config {
         matches!(self.app_env.to_lowercase().as_str(), "production" | "prod")
     }
 
-    /// Fail-closed validation: refuses to boot production with dev secrets or dev seed enabled.
+    pub fn is_gowa_active(&self) -> bool {
+        !self.gowa_base_url.trim().is_empty() || self.notification_worker_enabled
+    }
+
+    /// Fail-closed validation: refuses to boot production with dev/weak secrets or dev seed enabled.
     pub fn validate(&self) -> Result<(), String> {
+        // Phase 3 Midtrans / PaymentProvider fail-closed validation (applies in BOTH sandbox & production when midtrans is selected)
+        let provider = self.payment_provider.trim().to_lowercase();
+        if !matches!(provider.as_str(), "sandbox" | "midtrans") {
+            return Err(format!(
+                "PAYMENT FAIL-CLOSED: PAYMENT_PROVIDER '{}' tidak dikenal (gunakan 'sandbox' atau 'midtrans')",
+                self.payment_provider
+            ));
+        }
+        let penv = self.payment_env.trim().to_lowercase();
+        if !matches!(penv.as_str(), "sandbox" | "production") {
+            return Err(format!(
+                "PAYMENT FAIL-CLOSED: PAYMENT_ENV '{}' tidak dikenal (wajib 'sandbox' atau 'production')",
+                self.payment_env
+            ));
+        }
+        if provider == "midtrans" {
+            if penv == "production" {
+                if !self.is_production() {
+                    return Err(
+                        "PAYMENT FAIL-CLOSED: PAYMENT_ENV=production hanya diizinkan saat APP_ENV=production"
+                            .to_string(),
+                    );
+                }
+                let prod_key = self.midtrans_production_server_key.trim();
+                if prod_key.len() < 16 || is_weak_secret(prod_key) || prod_key.starts_with("SB-") {
+                    return Err(
+                        "PRODUCTION FAIL-CLOSED: MIDTRANS_PRODUCTION_SERVER_KEY wajib diisi credential Midtrans Production yang valid (bukan sandbox/placeholder)"
+                            .to_string(),
+                    );
+                }
+            } else {
+                let sbx_key = self.midtrans_sandbox_server_key.trim();
+                if sbx_key.len() < 12 || is_weak_secret(sbx_key) {
+                    return Err(
+                        "SANDBOX FAIL-CLOSED: MIDTRANS_SANDBOX_SERVER_KEY wajib diisi saat PAYMENT_PROVIDER=midtrans & PAYMENT_ENV=sandbox"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+
         if !self.is_production() {
             return Ok(());
         }
@@ -66,6 +127,40 @@ impl Config {
                 "PRODUCTION FAIL-CLOSED: ALLOW_LEGACY_SSE_QUERY_TOKEN harus 'false' pada production"
                     .to_string(),
             );
+        }
+        // M-01 / H-05: When GOWA integration is active in production, fail closed on missing/weak config & secrets.
+        if self.is_gowa_active() {
+            if !(MIN_GOWA_MAX_ATTEMPTS..=MAX_GOWA_MAX_ATTEMPTS).contains(&self.gowa_max_attempts) {
+                return Err(format!(
+                    "PRODUCTION FAIL-CLOSED: GOWA_MAX_ATTEMPTS harus di antara {MIN_GOWA_MAX_ATTEMPTS} dan {MAX_GOWA_MAX_ATTEMPTS}"
+                ));
+            }
+            if self.gowa_base_url.trim().is_empty() {
+                return Err(
+                    "PRODUCTION FAIL-CLOSED: GOWA_BASE_URL wajib diisi saat integrasi GOWA aktif di production"
+                        .to_string(),
+                );
+            }
+            let wh_secret = self.gowa_webhook_secret.trim();
+            if wh_secret.len() < 24 || is_weak_secret(wh_secret) {
+                return Err(
+                    "PRODUCTION FAIL-CLOSED: GOWA_WEBHOOK_SECRET wajib diisi minimal 24 karakter kuat saat integrasi GOWA aktif di production"
+                        .to_string(),
+                );
+            }
+            let basic = self.gowa_basic_auth.trim();
+            let Some((user, pass)) = basic.split_once(':') else {
+                return Err(
+                    "PRODUCTION FAIL-CLOSED: GOWA_BASIC_AUTH wajib berformat 'user:password' saat integrasi GOWA aktif di production"
+                        .to_string(),
+                );
+            };
+            if user.trim().is_empty() || pass.trim().len() < 12 || is_weak_secret(pass.trim()) {
+                return Err(
+                    "PRODUCTION FAIL-CLOSED: GOWA_BASIC_AUTH memiliki username kosong atau password lemah (<12 karakter/placeholder)"
+                        .to_string(),
+                );
+            }
         }
         Ok(())
     }
@@ -142,8 +237,9 @@ impl Config {
             .unwrap_or(10);
         let gowa_max_attempts = env::var("GOWA_MAX_ATTEMPTS")
             .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(5);
+            .and_then(|v| v.parse::<i32>().ok())
+            .map(clamp_gowa_max_attempts)
+            .unwrap_or(DEFAULT_GOWA_MAX_ATTEMPTS);
         let notification_poll_interval_ms = env::var("NOTIFICATION_POLL_INTERVAL_MS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -151,6 +247,36 @@ impl Config {
         let notification_worker_enabled = env::var("NOTIFICATION_WORKER_ENABLED")
             .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
             .unwrap_or(true);
+        let payment_provider = env::var("PAYMENT_PROVIDER")
+            .unwrap_or_else(|_| "sandbox".to_string())
+            .trim()
+            .to_lowercase();
+        let payment_env = env::var("PAYMENT_ENV")
+            .unwrap_or_else(|_| "sandbox".to_string())
+            .trim()
+            .to_lowercase();
+        let midtrans_sandbox_server_key =
+            env::var("MIDTRANS_SANDBOX_SERVER_KEY").unwrap_or_default();
+        let midtrans_sandbox_client_key =
+            env::var("MIDTRANS_SANDBOX_CLIENT_KEY").unwrap_or_default();
+        let midtrans_production_server_key =
+            env::var("MIDTRANS_PRODUCTION_SERVER_KEY").unwrap_or_default();
+        let midtrans_production_client_key =
+            env::var("MIDTRANS_PRODUCTION_CLIENT_KEY").unwrap_or_default();
+        let midtrans_api_base_url = env::var("MIDTRANS_API_BASE_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let midtrans_http_timeout_secs = env::var("MIDTRANS_HTTP_TIMEOUT_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|v| v.clamp(2, 60))
+            .unwrap_or(15);
+        let midtrans_payment_expiry_mins = env::var("MIDTRANS_PAYMENT_EXPIRY_MINUTES")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|v| v.clamp(1, 1440))
+            .unwrap_or(15);
 
         Self {
             app_env,
@@ -175,8 +301,39 @@ impl Config {
             gowa_max_attempts,
             notification_poll_interval_ms,
             notification_worker_enabled,
+            payment_provider,
+            payment_env,
+            midtrans_sandbox_server_key,
+            midtrans_sandbox_client_key,
+            midtrans_production_server_key,
+            midtrans_production_client_key,
+            midtrans_api_base_url,
+            midtrans_http_timeout_secs,
+            midtrans_payment_expiry_mins,
         }
     }
+}
+
+fn is_weak_secret(val: &str) -> bool {
+    let lower = val.trim().to_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    const WEAK_MARKERS: [&str; 9] = [
+        "change_me",
+        "dev_sandbox",
+        "replace_with",
+        "your_secret",
+        "strong_pass",
+        "placeholder",
+        "example",
+        "password123",
+        "changeme",
+    ];
+    if WEAK_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    matches!(lower.as_str(), "secret" | "password" | "admin" | "123456" | "default" | "test")
 }
 
 #[cfg(test)]
@@ -207,6 +364,15 @@ mod tests {
             gowa_max_attempts: 5,
             notification_poll_interval_ms: 2000,
             notification_worker_enabled: false,
+            payment_provider: "sandbox".to_string(),
+            payment_env: "sandbox".to_string(),
+            midtrans_sandbox_server_key: String::new(),
+            midtrans_sandbox_client_key: String::new(),
+            midtrans_production_server_key: String::new(),
+            midtrans_production_client_key: String::new(),
+            midtrans_api_base_url: None,
+            midtrans_http_timeout_secs: 15,
+            midtrans_payment_expiry_mins: 15,
         }
     }
 
@@ -233,6 +399,124 @@ mod tests {
     fn test_prod_rejects_dev_db_password() {
         let mut c = prod_base();
         c.database_url = format!("postgres://pos_user:{DEFAULT_DEV_DB_PASSWORD}@db:5432/pos");
+        assert!(c.validate().is_err());
+    }
+
+    fn prod_gowa_base() -> Config {
+        let mut c = prod_base();
+        c.gowa_base_url = "http://pos-gowa-sandbox:3000".to_string();
+        c.gowa_basic_auth = "pos_gw_prod:K9x!mP2qR7vL4nW8zT".to_string();
+        c.gowa_webhook_secret = "f4a8c1e9b7d26035a1c4e8f29b6d3c7a".to_string();
+        c.notification_worker_enabled = true;
+        c
+    }
+
+    #[test]
+    fn test_prod_gowa_valid_passes() {
+        assert!(prod_gowa_base().validate().is_ok());
+    }
+
+    #[test]
+    fn test_prod_gowa_worker_enabled_requires_base_url() {
+        let mut c = prod_gowa_base();
+        c.gowa_base_url = String::new();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn test_prod_gowa_rejects_empty_webhook_secret() {
+        let mut c = prod_gowa_base();
+        c.gowa_webhook_secret = String::new();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn test_prod_gowa_rejects_short_or_weak_webhook_secret() {
+        let mut c = prod_gowa_base();
+        c.gowa_webhook_secret = "short_secret".to_string();
+        assert!(c.validate().is_err());
+
+        c.gowa_webhook_secret = "dev_sandbox_webhook_secret_very_long_123".to_string();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn test_prod_gowa_rejects_empty_or_malformed_basic_auth() {
+        let mut c = prod_gowa_base();
+        c.gowa_basic_auth = String::new();
+        assert!(c.validate().is_err());
+
+        c.gowa_basic_auth = "no_colon_here".to_string();
+        assert!(c.validate().is_err());
+
+        c.gowa_basic_auth = ":ValidStrongPass123!".to_string();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn test_prod_gowa_rejects_weak_basic_auth_password() {
+        let mut c = prod_gowa_base();
+        c.gowa_basic_auth = "gowa:short".to_string();
+        assert!(c.validate().is_err());
+
+        c.gowa_basic_auth = "gowa:change_me_strong_pass_123".to_string();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn test_dev_mode_allows_sandbox_gowa_config() {
+        let mut c = prod_gowa_base();
+        c.app_env = "development".to_string();
+        c.gowa_webhook_secret = String::new();
+        c.gowa_basic_auth = String::new();
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn test_gowa_max_attempts_bounds_and_validation() {
+        assert_eq!(DEFAULT_GOWA_MAX_ATTEMPTS, 5);
+        assert_eq!(clamp_gowa_max_attempts(0), MIN_GOWA_MAX_ATTEMPTS);
+        assert_eq!(clamp_gowa_max_attempts(-3), MIN_GOWA_MAX_ATTEMPTS);
+        assert_eq!(clamp_gowa_max_attempts(7), 7);
+        assert_eq!(clamp_gowa_max_attempts(99), MAX_GOWA_MAX_ATTEMPTS);
+
+        let mut c = prod_gowa_base();
+        c.gowa_max_attempts = 0;
+        assert!(c.validate().is_err());
+        c.gowa_max_attempts = 21;
+        assert!(c.validate().is_err());
+        c.gowa_max_attempts = 5;
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn test_midtrans_config_fail_closed() {
+        let mut c = prod_base();
+        c.payment_provider = "unknown".to_string();
+        assert!(c.validate().is_err());
+
+        c.payment_provider = "midtrans".to_string();
+        c.payment_env = String::new();
+        assert!(c.validate().is_err());
+
+        // Sandbox midtrans requires sandbox key
+        c.payment_env = "sandbox".to_string();
+        c.midtrans_sandbox_server_key = String::new();
+        assert!(c.validate().is_err());
+
+        c.midtrans_sandbox_server_key = "SB-Mid-server-ValidSandboxKey_12345".to_string();
+        assert!(c.validate().is_ok());
+
+        // Production midtrans requires APP_ENV=production and non-SB key
+        c.payment_env = "production".to_string();
+        c.midtrans_production_server_key = "SB-Mid-server-WrongEnvKey_12345".to_string();
+        assert!(c.validate().is_err());
+
+        c.midtrans_production_server_key = "Mid-server-RealProdKey_1234567890".to_string();
+        assert!(c.validate().is_ok());
+
+        // Cannot run PAYMENT_ENV=production when APP_ENV=development
+        c.app_env = "development".to_string();
         assert!(c.validate().is_err());
     }
 }

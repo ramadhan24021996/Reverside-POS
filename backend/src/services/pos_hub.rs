@@ -3,7 +3,7 @@ use crate::models::domain::can_transition_order;
 use crate::realtime::RealtimeHub;
 use crate::services::{
     audit::{write_audit, write_outbox},
-    gowa::enqueue_notification_tx,
+    gowa::{configured_max_attempts, enqueue_notification_tx},
     inventory::consume_recipes_for_order_tx,
     loyalty::earn_points_for_order_tx,
     pricing::{load_outlet_settings_tx, recalculate_order_totals_tx},
@@ -187,7 +187,7 @@ pub async fn submit_order_and_route_tx(
                 "order_number": order_number,
                 "total_amount": totals.total_amount.to_string(),
             }),
-            5,
+            configured_max_attempts(),
         )
         .await?;
     }
@@ -371,7 +371,7 @@ pub async fn sync_order_prep_status_tx(
                             "order_number": r.get::<String, _>("order_number"),
                             "total_amount": r.get::<Decimal, _>("total_amount").to_string(),
                         }),
-                        5,
+                        configured_max_attempts(),
                     )
                     .await?;
                 }
@@ -628,7 +628,7 @@ pub async fn finalize_verified_payment_tx(
                     "order_number": order_number,
                     "total_amount": total_amount.to_string(),
                 }),
-                5,
+                configured_max_attempts(),
             )
             .await?;
 
@@ -646,7 +646,7 @@ pub async fn finalize_verified_payment_tx(
                     "receipt_number": receipt_number,
                     "total_amount": total_amount.to_string(),
                 }),
-                5,
+                configured_max_attempts(),
             )
             .await?;
         }
