@@ -34,6 +34,28 @@ Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **Pos
 
 ---
 
+## 🖥 Dashboard Overview & Why Reverside POS
+
+### What You See on the Dashboard
+- **Real-Time KPI Cards:** Today's sales revenue, active orders (`DRAFT` / queued / preparing), table occupancy (`occupied / total`), and low-stock ingredient alerts.
+- **Live Kitchen & Bar Queues (KDS / BDS):** Instant visibility into pending food and beverage items powered by single-use-ticket Server-Sent Events (SSE).
+- **Payment Method & Top Products Summary:** Clear breakdown of `CASH` vs `QRIS` transactions and best-selling menu items.
+- **Top Bar Controls:** Live `Realtime Aktif` indicator, **Light / Night mode** toggle (`localStorage`-persisted), active user role badge, and quick logout.
+- **Dynamic Store Identity:** **Reverside POS** stays anchored at the top of the collapsible sidebar, with editable outlet name and phone number displayed live directly underneath.
+
+### Core Advantages
+| Advantage | How Reverside POS Delivers |
+|---|---|
+| **Exact Financial Accuracy** | Zero floating-point rounding bugs using `rust_decimal` across pricing, taxes, service charges, loyalty points, and cash drawer reconciliation. |
+| **Zero Double-Charge & Double-Booking** | Idempotency keys on checkout and row-level PostgreSQL locking on dining tables (verified under `10x` concurrent payments & `5x` concurrent table orders). |
+| **Failure-Isolated Integrations** | GOWA WhatsApp runs via a transactional outbox worker on an isolated SQLite container — POS checkout succeeds even when messaging is offline. |
+| **Multi-Channel Ready** | Supports `DINE_IN`, `TAKEAWAY`, and `ONLINE` (`Web`, `GoFood`, `GrabFood`, `ShopeeFood`, `WhatsApp` + external order reference) in one cashier workflow. |
+| **Security by Default** | Argon2id password hashing, DB-backed sessions, 8-role backend-enforced RBAC, tenant-scoped `outlet_id` queries, constant-time SHA-512 webhook verification, and hardened containers (`cap_drop: [ALL]`, `read_only: true`). |
+| **Lightweight Native Desktop** | Tauri v2 installer (~4.7 MB `.deb` vs 100+ MB Electron) with built-in signed auto-updater (`tauri-plugin-updater`) and cross-platform Windows `.exe`/`.msi` CI build. |
+| **Expressive Cashier Feedback** | Clear visual pop/burst feedback on order & payment success and shake alerts on cancellations (`ActionFeedbackOverlay`) so cashiers never miss state changes. |
+
+---
+
 ## 🏗 Architecture
 
 ```mermaid
