@@ -77,6 +77,7 @@ Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **Pos
 | **Administration** | **User & Role** | Create/update users, assign 8-role RBAC permissions, inspect employees, and trigger password resets. | `SUPER_ADMIN`, `OWNER` |
 | | **Audit Log** | Immutable audit trail of sensitive actions (logins, discounts, cancellations, refunds, reprints, shift approvals, settings changes). | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
 | | **WhatsApp Gateway** | Sandbox status for GOWA (`Online`/`Offline`), device config, allowed test recipients, notification toggles (`ORDER_CREATED`, `PAYMENT_SUCCESS`, `ORDER_READY`, `RECEIPT_ISSUED`, `LOW_STOCK`), connection test, delivery logs, and dead-letter retry (secrets never displayed). | `SUPER_ADMIN`, `OWNER`, `MANAGER` *(read)* |
+| | **Printer Hub** | Configure **1 `MASTER` printer** (cashier receipt & auto-failover hub) and **`SLAVE` printers** (`KITCHEN`, `BAR`, `CHECKER`), `LAN` (`IP:9100`) / `USB` (auto-scan via Tauri `Scan Printer USB / OS`), `58mm`/`80mm`, auto-cut, cash drawer, `Test Print`, and print job history. No `d.conf` file required! | `SUPER_ADMIN`, `OWNER` |
 | | **Pengaturan** | Edit **Identitas Outlet** (`outlet_name`, `outlet_address`, `outlet_phone`, `receipt_footer` — updates sidebar & receipts live), **PPN/Service Charge**, **stock deduction trigger** (`PAYMENT_SUCCEEDED` / `ORDER_SUBMITTED`), and **negative stock policy** (`WARN` / `BLOCK` / `ALLOW`). | `SUPER_ADMIN`, `OWNER` |
 
 ### Core Advantages
@@ -89,6 +90,40 @@ Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **Pos
 | **Security by Default** | Argon2id password hashing, DB-backed sessions, 8-role backend-enforced RBAC, tenant-scoped `outlet_id` queries, constant-time SHA-512 webhook verification, and hardened containers (`cap_drop: [ALL]`, `read_only: true`). |
 | **Lightweight Native Desktop** | Tauri v2 installer (~4.7 MB `.deb` vs 100+ MB Electron) with built-in signed auto-updater (`tauri-plugin-updater`) and cross-platform Windows `.exe`/`.msi` CI build. |
 | **Expressive Cashier Feedback** | Clear visual pop/burst feedback on order & payment success and shake alerts on cancellations (`ActionFeedbackOverlay`) so cashiers never miss state changes. |
+
+---
+
+## 🔁 Master–Slave Setup (Gerai Multi-Perangkat & Printer Hub)
+
+No manual `d.conf` or database replication config is required for standard store operations. Everything works automatically through Docker Compose and the **Administration → Printer Hub** UI.
+
+### 1. Perangkat `MASTER` vs `SLAVE` (Jaringan Lokal Gerai)
+
+```mermaid
+flowchart LR
+    S1["Tablet / PC SLAVE (Kasir 2)"] -->|WiFi / LAN| M["PC MASTER (192.168.1.10)"]
+    S2["Tablet SLAVE (Waiter)"] -->|WiFi / LAN| M
+    S3["Layar SLAVE (KDS Dapur)"] -->|WiFi / LAN| M
+    S4["Layar SLAVE (BDS Bar)"] -->|WiFi / LAN| M
+    M --> API["pos-backend (:8080)"]
+    M --> WEB["pos-frontend (:3000)"]
+    API --> DB["PostgreSQL 16 (Internal, Port 5432 Closed)"]
+    API --> PM["Printer MASTER (Cashier / Failover)"]
+    API --> PS["Printer SLAVE (Kitchen / Bar / Checker)"]
+```
+
+| Mode | Perangkat | Tugas & Cara Setup |
+|---|---|---|
+| **1 Perangkat (Standalone)** | 1 PC Kasir Windows / Linux | Jalankan `.\setup.ps1` (Windows) atau `./setup.sh` (Linux) di PC tersebut. Buka aplikasi desktop **Reverside POS (Tauri)**, colok printer thermal USB, klik **Scan Printer USB / OS**, simpan sebagai `MASTER`. |
+| **Perangkat `MASTER` (Pusat Gerai)** | 1 PC / Mini PC Utama | Jalankan Docker Compose (`pos-postgres`, `pos-backend`, `pos-frontend`), beri IP LAN statis (mis. `192.168.1.10`), tambahkan origin LAN/Tauri ke `CORS_ALLOWED_ORIGINS`. **Port `5432` tetap tertutup** dari jaringan luar. |
+| **Perangkat `SLAVE` (Client Gerai)** | Kasir 2, Waiter, KDS Dapur, BDS Bar | **Tidak perlu Docker atau database lokal.** Buka browser ke `http://192.168.1.10:3000` atau install Tauri desktop dengan `VITE_API_BASE_URL="http://192.168.1.10:8080"`. Semua transaksi & status KDS/BDS tersinkron real-time ke Master. |
+
+### 2. Printer `MASTER` vs `SLAVE` (Pengaturan → Printer Hub)
+
+| Role | Station | Fungsi | Failover |
+|---|---|---|---|
+| **`MASTER`** *(maks. 1 aktif per outlet)* | `CASHIER` | Mencetak **struk pelanggan**, **ringkasan shift**, **reprint**, dan membuka **cash drawer**. | Menjadi tujuan cadangan otomatis bila printer `SLAVE` mati / tidak terjangkau. |
+| **`SLAVE`** *(bisa banyak)* | `KITCHEN`, `BAR`, `CHECKER` | Mencetak tiket pesanan khusus per station (`LAN IP:9100`, `USB` via Tauri, `Bluetooth`, atau `Browser`). | Jika `fallback_to_master = true` dan koneksi gagal saat `Test Print`, job otomatis dialihkan (`FALLBACK_MASTER`) ke `MASTER`. |
 
 ---
 
