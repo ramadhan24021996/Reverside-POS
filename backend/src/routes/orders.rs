@@ -73,7 +73,7 @@ async fn list_orders(
 
     let rows = sqlx::query(
         r#"
-        SELECT o.id, o.order_number, o.order_type, o.status, o.payment_status,
+        SELECT o.id, o.order_number, o.order_type, o.order_channel, o.external_order_ref, o.status, o.payment_status,
                o.subtotal, o.discount_amount, o.loyalty_discount_amount, o.service_charge_amount,
                o.tax_amount, o.total_amount, o.notes, o.created_at, o.submitted_at,
                t.table_code, c.display_name AS customer_name, u.full_name AS waiter_name,
@@ -104,6 +104,8 @@ async fn list_orders(
                 "id": r.get::<Uuid, _>("id"),
                 "order_number": r.get::<String, _>("order_number"),
                 "order_type": r.get::<String, _>("order_type"),
+                "order_channel": r.get::<Option<String>, _>("order_channel"),
+                "external_order_ref": r.get::<Option<String>, _>("external_order_ref"),
                 "status": r.get::<String, _>("status"),
                 "payment_status": r.get::<String, _>("payment_status"),
                 "subtotal": r.get::<Decimal, _>("subtotal").to_string(),
@@ -224,6 +226,8 @@ async fn get_order_detail(
         "id": row.get::<Uuid, _>("id"),
         "order_number": row.get::<String, _>("order_number"),
         "order_type": row.get::<String, _>("order_type"),
+        "order_channel": row.get::<Option<String>, _>("order_channel"),
+        "external_order_ref": row.get::<Option<String>, _>("external_order_ref"),
         "table_id": row.get::<Option<Uuid>, _>("table_id"),
         "table_code": row.get::<Option<String>, _>("table_code"),
         "customer_id": row.get::<Option<Uuid>, _>("customer_id"),
@@ -270,6 +274,8 @@ pub struct OrderItemInput {
 #[derive(Deserialize)]
 pub struct CreateOrderReq {
     pub order_type: String,
+    pub order_channel: Option<String>,
+    pub external_order_ref: Option<String>,
     pub table_id: Option<Uuid>,
     pub customer_id: Option<Uuid>,
     pub member_id: Option<Uuid>,
@@ -411,9 +417,30 @@ async fn create_order(
     }
 
     let order_type = req.order_type.to_uppercase();
-    if !matches!(order_type.as_str(), "DINE_IN" | "TAKEAWAY") {
-        return Err(AppError::bad_request("order_type harus DINE_IN atau TAKEAWAY"));
+    if !matches!(order_type.as_str(), "DINE_IN" | "TAKEAWAY" | "ONLINE") {
+        return Err(AppError::bad_request("order_type harus DINE_IN, TAKEAWAY, atau ONLINE"));
     }
+
+    let order_channel = req
+        .order_channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_uppercase());
+    if let Some(ref ch) = order_channel {
+        if !matches!(
+            ch.as_str(),
+            "ONLINE_WEB" | "GOFOOD" | "GRABFOOD" | "SHOPEEFOOD" | "WHATSAPP" | "OTHER"
+        ) {
+            return Err(AppError::bad_request("order_channel tidak valid"));
+        }
+    }
+    let external_order_ref = req
+        .external_order_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect::<String>());
 
     let mut tx = state.pool.begin().await?;
 
@@ -447,14 +474,16 @@ async fn create_order(
 
     let order_id: Uuid = sqlx::query_scalar(
         r#"
-        INSERT INTO orders (outlet_id, order_number, order_type, table_id, customer_id, member_id, created_by, notes, status, payment_status)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'DRAFT', 'UNPAID')
+        INSERT INTO orders (outlet_id, order_number, order_type, order_channel, external_order_ref, table_id, customer_id, member_id, created_by, notes, status, payment_status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'DRAFT', 'UNPAID')
         RETURNING id
         "#,
     )
     .bind(auth.outlet_id)
     .bind(&order_number)
     .bind(&order_type)
+    .bind(if order_type == "ONLINE" { order_channel.as_deref() } else { None })
+    .bind(if order_type == "ONLINE" { external_order_ref.as_deref() } else { None })
     .bind(if order_type == "DINE_IN" { req.table_id } else { None })
     .bind(req.customer_id)
     .bind(req.member_id)

@@ -3,6 +3,7 @@ import { Eye, CheckCircle, XCircle, Banknote, QrCode, RefreshCw } from 'lucide-r
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput, statusTone } from '../atoms';
 import { FormField, NotificationBanner, PriceBreakdown } from '../molecules';
 import { ReceiptPreviewModal } from '../organisms';
+import { ActionFeedbackOverlay, type ActionFeedbackState } from '../molecules/ActionFeedbackOverlay';
 import { PageToolbar } from '../templates';
 import { apiFetch } from '../../lib/api';
 import { formatDateTime, newIdempotencyKey } from '../../lib/format';
@@ -16,6 +17,7 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<ActionFeedbackState | null>(null);
 
   const [payMethod, setPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD' | 'CREDIT_CARD'>('CASH');
   const [tendered, setTendered] = useState('');
@@ -98,11 +100,21 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
         const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
         setReceipt(rec);
         setNotice({ type: 'success', message: `Pembayaran sandbox terverifikasi: ${res.receipt_number}` });
+        setFeedback({
+          type: 'success',
+          title: 'Pembayaran Berhasil!',
+          subtitle: `Struk ${res.receipt_number} (SANDBOX)`,
+        });
         setDetail(null);
         setPendingEpay(null);
         load();
       } else {
         setNotice({ type: 'warning', message: 'Simulasi gagal — order tetap UNPAID.' });
+        setFeedback({
+          type: 'cancel',
+          title: 'Pembayaran Gagal',
+          subtitle: 'Order tetap UNPAID',
+        });
         setPendingEpay(null);
         openDetail(detail.id);
       }
@@ -134,6 +146,11 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
         body: JSON.stringify({ reason: cancelReason }),
       });
       setNotice({ type: 'warning', message: `Order ${detail.order_number} dibatalkan.` });
+      setFeedback({
+        type: 'cancel',
+        title: 'Pesanan Dibatalkan',
+        subtitle: `Order ${detail.order_number}`,
+      });
       setDetail(null);
       load();
     } catch (e: any) {
@@ -157,6 +174,7 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
 
   return (
     <div className="space-y-4">
+      <ActionFeedbackOverlay feedback={feedback} onClose={() => setFeedback(null)} />
       {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
       <PageToolbar
         description="Status persiapan (KDS/BDS) dan status pembayaran dikelola secara independen."
@@ -197,6 +215,10 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
                 </td>
                 <td className="px-4 py-3 text-stone-700">
                   {o.order_type} {o.table_code && <Badge tone="neutral">{o.table_code}</Badge>}
+                  {o.order_channel && <Badge tone="blue" className="ml-1">{o.order_channel}</Badge>}
+                  {o.external_order_ref && (
+                    <div className="text-[11px] text-stone-500">Ref: {o.external_order_ref}</div>
+                  )}
                 </td>
                 <td className="px-4 py-3"><Badge tone={statusTone(o.status)} dot>{o.status}</Badge></td>
                 <td className="px-4 py-3"><Badge tone={statusTone(o.payment_status)} dot>{o.payment_status}</Badge></td>

@@ -77,7 +77,9 @@ export interface CartItem {
 export interface OrderSummary {
   id: string;
   order_number: string;
-  order_type: 'DINE_IN' | 'TAKEAWAY';
+  order_type: 'DINE_IN' | 'TAKEAWAY' | 'ONLINE';
+  order_channel?: string;
+  external_order_ref?: string;
   status: string;
   payment_status: string;
   subtotal: string;
@@ -115,6 +117,8 @@ export interface OrderDetail {
   id: string;
   order_number: string;
   order_type: string;
+  order_channel?: string;
+  external_order_ref?: string;
   table_id?: string;
   table_code?: string;
   customer_id?: string;

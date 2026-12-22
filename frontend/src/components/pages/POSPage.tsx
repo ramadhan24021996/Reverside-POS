@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Send, CreditCard, Trash2, CheckCircle2, Banknote, QrCode } from 'lucide-react';
+import { Send, CreditCard, Trash2, CheckCircle2, Banknote, QrCode, RefreshCw, XCircle } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Badge,
   Button,
@@ -19,6 +20,7 @@ import {
   SearchField,
 } from '../molecules';
 import { ReceiptPreviewModal } from '../organisms';
+import { ActionFeedbackOverlay, type ActionFeedbackState } from '../molecules/ActionFeedbackOverlay';
 import { apiFetch } from '../../lib/api';
 import { newIdempotencyKey } from '../../lib/format';
 import { useAuth } from '../../hooks/useAuth';
@@ -44,7 +46,9 @@ export const POSPage: React.FC = () => {
 
   const [selectedCat, setSelectedCat] = useState<string>('ALL');
   const [search, setSearch] = useState('');
-  const [orderType, setOrderType] = useState<'DINE_IN' | 'TAKEAWAY'>('DINE_IN');
+  const [orderType, setOrderType] = useState<'DINE_IN' | 'TAKEAWAY' | 'ONLINE'>('DINE_IN');
+  const [orderChannel, setOrderChannel] = useState<string>('ONLINE_WEB');
+  const [externalOrderRef, setExternalOrderRef] = useState<string>('');
   const [tableId, setTableId] = useState<string>('');
   const [customerId, setCustomerId] = useState<string>('');
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -60,10 +64,12 @@ export const POSPage: React.FC = () => {
   const [payMethod, setPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD' | 'CREDIT_CARD'>('CASH');
   const [tendered, setTendered] = useState<string>('');
   const [pendingEpay, setPendingEpay] = useState<any | null>(null);
+  const [epayCountdown, setEpayCountdown] = useState<number | null>(null);
   const [receipt, setReceipt] = useState<ReceiptRecord | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error' | 'info'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<ActionFeedbackState | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -188,6 +194,8 @@ export const POSPage: React.FC = () => {
         idempotencyKey: newIdempotencyKey('ord'),
         body: JSON.stringify({
           order_type: orderType,
+          order_channel: orderType === 'ONLINE' ? orderChannel : null,
+          external_order_ref: orderType === 'ONLINE' && externalOrderRef.trim() ? externalOrderRef.trim() : null,
           table_id: orderType === 'DINE_IN' ? tableId : null,
           customer_id: customerId || null,
           member_id: selectedCust?.member_id || null,
@@ -210,10 +218,16 @@ export const POSPage: React.FC = () => {
         type: res.inventory_warnings?.length ? 'warning' : 'success',
         message: `Order ${res.order_number} dikirim ke POS Hub (${ticketsText})${warnText}`,
       });
+      setFeedback({
+        type: 'success',
+        title: 'Pesanan Berhasil!',
+        subtitle: `Order ${res.order_number} dikirim ke dapur/bar`,
+      });
 
       setCart([]);
       setOrderNotes('');
       setTableId('');
+      setExternalOrderRef('');
       loadData();
 
       if (andPay && hasPermission('payment.create')) {
@@ -248,6 +262,11 @@ export const POSPage: React.FC = () => {
         type: res.inventory_warnings?.length ? 'warning' : 'success',
         message: `Pembayaran tunai berhasil! Kembalian Rp ${parseFloat(res.change_amount).toLocaleString('id-ID')}${pts}${warn}`,
       });
+      setFeedback({
+        type: 'success',
+        title: 'Pembayaran Berhasil!',
+        subtitle: `Tunai lunas · Kembalian Rp ${parseFloat(res.change_amount).toLocaleString('id-ID')}`,
+      });
       setActiveOrder(null);
       loadData();
     } catch (e: any) {
@@ -274,6 +293,69 @@ export const POSPage: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!pendingEpay?.expires_at || pendingEpay?.status !== 'PENDING') {
+      setEpayCountdown(null);
+      return;
+    }
+    const updateTick = () => {
+      const diff = Math.max(0, Math.floor((new Date(pendingEpay.expires_at).getTime() - Date.now()) / 1000));
+      setEpayCountdown(diff);
+    };
+    updateTick();
+    const timer = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingEpay?.expires_at, pendingEpay?.status]);
+
+  const handleCheckEpayStatus = async () => {
+    if (!pendingEpay) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch(`/payments/${pendingEpay.payment_id}/check`, { method: 'POST' });
+      if (res.status === 'SUCCEEDED' && res.receipt_id) {
+        const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
+        setReceipt(rec);
+        setNotice({ type: 'success', message: `Pembayaran QRIS terverifikasi: ${res.receipt_number}` });
+        setFeedback({
+          type: 'success',
+          title: 'QRIS Terverifikasi!',
+          subtitle: `Struk ${res.receipt_number}`,
+        });
+        setActiveOrder(null);
+        setPendingEpay(null);
+        loadData();
+      } else {
+        setPendingEpay((prev: any) => ({ ...prev, ...res }));
+        if (res.status === 'EXPIRED' || res.status === 'FAILED' || res.status === 'CANCELLED') {
+          setNotice({ type: 'warning', message: `Status pembayaran: ${res.status}. Silakan buat tagihan baru jika diperlukan.` });
+        }
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleExpireEpay = async () => {
+    if (!pendingEpay) return;
+    setSubmitting(true);
+    try {
+      await apiFetch(`/payments/${pendingEpay.payment_id}/expire`, { method: 'POST' });
+      setNotice({ type: 'info', message: 'Tagihan QRIS dibatalkan / kedaluwarsa.' });
+      setFeedback({
+        type: 'cancel',
+        title: 'QRIS Dibatalkan',
+        subtitle: 'Tagihan QRIS dibatalkan / kedaluwarsa',
+      });
+      setPendingEpay(null);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSimulateWebhook = async (outcome: 'SUCCEEDED' | 'FAILED') => {
     if (!pendingEpay) return;
     setSubmitting(true);
@@ -286,11 +368,21 @@ export const POSPage: React.FC = () => {
         const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
         setReceipt(rec);
         setNotice({ type: 'success', message: `Webhook SANDBOX terverifikasi: ${res.receipt_number}` });
+        setFeedback({
+          type: 'success',
+          title: 'Pembayaran Berhasil!',
+          subtitle: `Struk ${res.receipt_number} (SANDBOX)`,
+        });
         setActiveOrder(null);
         setPendingEpay(null);
         loadData();
       } else {
         setNotice({ type: 'warning', message: 'Simulasi pembayaran gagal. Order tetap UNPAID.' });
+        setFeedback({
+          type: 'cancel',
+          title: 'Pembayaran Gagal',
+          subtitle: 'Order tetap UNPAID',
+        });
         setPendingEpay(null);
       }
     } catch (e: any) {
@@ -304,6 +396,7 @@ export const POSPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <ActionFeedbackOverlay feedback={feedback} onClose={() => setFeedback(null)} />
       {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
@@ -360,7 +453,7 @@ export const POSPage: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <Button
                 size="sm"
                 variant={orderType === 'DINE_IN' ? 'primary' : 'secondary'}
@@ -375,7 +468,36 @@ export const POSPage: React.FC = () => {
               >
                 Takeaway
               </Button>
+              <Button
+                size="sm"
+                variant={orderType === 'ONLINE' ? 'primary' : 'secondary'}
+                onClick={() => setOrderType('ONLINE')}
+              >
+                Online
+              </Button>
             </div>
+
+            {orderType === 'ONLINE' && (
+              <div className="grid grid-cols-1 gap-2 rounded-lg border border-amber-200 bg-amber-50/50 p-2.5 dark:border-amber-900/50 dark:bg-amber-950/20">
+                <FormField label="Channel Online">
+                  <Select value={orderChannel} onChange={(e) => setOrderChannel(e.target.value)}>
+                    <option value="ONLINE_WEB">Web / App</option>
+                    <option value="GOFOOD">GoFood</option>
+                    <option value="GRABFOOD">GrabFood</option>
+                    <option value="SHOPEEFOOD">ShopeeFood</option>
+                    <option value="WHATSAPP">WhatsApp Order</option>
+                    <option value="OTHER">Lainnya</option>
+                  </Select>
+                </FormField>
+                <FormField label="No. Referensi (Opsional)">
+                  <TextInput
+                    placeholder="Contoh: GF-12345"
+                    value={externalOrderRef}
+                    onChange={(e) => setExternalOrderRef(e.target.value)}
+                  />
+                </FormField>
+              </div>
+            )}
 
             {orderType === 'DINE_IN' && (
               <FormField label="Pilih Meja">
@@ -577,19 +699,65 @@ export const POSPage: React.FC = () => {
               </>
             ) : (
               <div className="space-y-3">
-                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs space-y-1">
-                  <Badge tone="amber">SANDBOX · PENDING</Badge>
-                  <p className="font-mono mt-1">Ref: {pendingEpay.provider_ref}</p>
-                  <p className="text-stone-600">{pendingEpay.notice}</p>
+                <div className="bg-stone-50 border border-stone-200 rounded-lg p-3 text-xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Badge tone={pendingEpay.status === 'EXPIRED' || pendingEpay.status === 'FAILED' ? 'red' : 'amber'}>
+                      {(pendingEpay.provider || 'SANDBOX').toUpperCase()} · {pendingEpay.status}
+                    </Badge>
+                    {epayCountdown !== null && pendingEpay.status === 'PENDING' && (
+                      <span className="font-mono font-semibold text-stone-700">
+                        {String(Math.floor(epayCountdown / 60)).padStart(2, '0')}:
+                        {String(epayCountdown % 60).padStart(2, '0')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-mono text-stone-600">Ref: {pendingEpay.provider_order_id || pendingEpay.provider_ref}</p>
+                  {(pendingEpay.qr_string || pendingEpay.qr_code_url) && pendingEpay.status === 'PENDING' && (
+                    <div className="flex flex-col items-center py-2 transition-all duration-300">
+                      {pendingEpay.qr_string ? (
+                        <div className="p-2 bg-white rounded-lg border border-stone-200 shadow-sm">
+                          <QRCodeSVG value={pendingEpay.qr_string} size={180} />
+                        </div>
+                      ) : (
+                        <img
+                          src={pendingEpay.qr_code_url}
+                          alt="QRIS Dynamic"
+                          className="w-44 h-44 rounded-lg border border-stone-200 bg-white p-1"
+                        />
+                      )}
+                      <p className="text-[11px] text-stone-500 mt-2 text-center">
+                        Pindai QRIS dengan aplikasi pembayaran Anda. Status akan diperbarui setelah konfirmasi backend.
+                      </p>
+                    </div>
+                  )}
+                  {pendingEpay.notice && <p className="text-stone-600">{pendingEpay.notice}</p>}
                 </div>
+
                 <div className="flex gap-2">
-                  <Button variant="danger" className="flex-1" loading={submitting} onClick={() => handleSimulateWebhook('FAILED')}>
-                    Simulasi Gagal
+                  <Button variant="secondary" className="flex-1" loading={submitting} onClick={handleCheckEpayStatus}>
+                    <RefreshCw className="w-4 h-4" /> Cek Status
                   </Button>
-                  <Button variant="success" className="flex-1" loading={submitting} onClick={() => handleSimulateWebhook('SUCCEEDED')}>
-                    Simulasi Webhook Sukses
-                  </Button>
+                  {pendingEpay.status === 'PENDING' ? (
+                    <Button variant="danger" className="flex-1" loading={submitting} onClick={handleExpireEpay}>
+                      <XCircle className="w-4 h-4" /> Batalkan QR
+                    </Button>
+                  ) : (
+                    <Button variant="primary" className="flex-1" onClick={() => setPendingEpay(null)}>
+                      Buat Ulang
+                    </Button>
+                  )}
                 </div>
+
+                {pendingEpay.provider !== 'midtrans' && pendingEpay.status === 'PENDING' && (
+                  <div className="flex gap-2 pt-1 border-t border-stone-200">
+                    <Button variant="danger" size="sm" className="flex-1" loading={submitting} onClick={() => handleSimulateWebhook('FAILED')}>
+                      Simulasi Gagal
+                    </Button>
+                    <Button variant="success" size="sm" className="flex-1" loading={submitting} onClick={() => handleSimulateWebhook('SUCCEEDED')}>
+                      Simulasi Webhook Sukses
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </div>
