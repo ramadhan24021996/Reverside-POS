@@ -36,12 +36,48 @@ Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **Pos
 
 ## 🖥 Dashboard Overview & Why Reverside POS
 
+### Live Preview
+
+**Dashboard Operasional — Light Mode**
+![Reverside POS Dashboard Light Mode](docs/assets/dashboard-light.png)
+
+**Dashboard Operasional — Night Mode**
+![Reverside POS Dashboard Night Mode](docs/assets/dashboard-dark.png)
+
+**POS Kasir / Order — Multi-Channel (`DINE_IN` · `TAKEAWAY` · `ONLINE`)**
+![Reverside POS Cashier Online Order](docs/assets/pos-cashier-online.png)
+
 ### What You See on the Dashboard
 - **Real-Time KPI Cards:** Today's sales revenue, active orders (`DRAFT` / queued / preparing), table occupancy (`occupied / total`), and low-stock ingredient alerts.
 - **Live Kitchen & Bar Queues (KDS / BDS):** Instant visibility into pending food and beverage items powered by single-use-ticket Server-Sent Events (SSE).
 - **Payment Method & Top Products Summary:** Clear breakdown of `CASH` vs `QRIS` transactions and best-selling menu items.
 - **Top Bar Controls:** Live `Realtime Aktif` indicator, **Light / Night mode** toggle (`localStorage`-persisted), active user role badge, and quick logout.
 - **Dynamic Store Identity:** **Reverside POS** stays anchored at the top of the collapsible sidebar, with editable outlet name and phone number displayed live directly underneath.
+
+### Detailed Menu & Configuration Guide
+
+| Group | Menu | Function & Configuration Details | Primary Roles |
+|---|---|---|---|
+| **Overview** | **Dashboard** | Live KPI revenue, active orders, table occupancy, low-stock alerts, KDS/BDS queue counts, payment summary, and top products (auto-refresh via SSE). | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| **Front of House** | **POS Kasir / Order** | Product catalog search & category filter, modifier picker, cart notes, 3 order types (`DINE_IN` mandatory table, `TAKEAWAY` no table, `ONLINE` with channel `Web/GoFood/GrabFood/ShopeeFood/WhatsApp` & optional external ref), instant `CASH` / `QRIS` checkout, and exaggerated feedback overlays. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
+| | **Daftar Order** | Filter orders by status, inspect line items/modifiers/history, add items, apply audited discounts, redeem loyalty points, settle payments, cancel with mandatory reason, or mark served. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
+| | **Meja & Area** | Configure dining areas & tables (`table_code`, capacity), update status (`AVAILABLE`, `OCCUPIED`, `OUT_OF_SERVICE`), and transfer active orders between tables. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `WAITER` |
+| | **Pelanggan** | Manage customer directory (name, phone for receipts/notifications, email, marketing consent, notes). | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
+| **Preparation** | **Kitchen Display (KDS)** | Real-time food preparation queue; transition item status (`QUEUED → PREPARING → READY`) and flag kitchen issues. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `KITCHEN` |
+| | **Bar Display (BDS)** | Real-time beverage preparation queue; mirrors KDS controls scoped to `BAR` station. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `BAR` |
+| **Catalog** | **Menu & Modifier** | Create/edit categories, products (SKU, price, station routing `KITCHEN`/`BAR`, availability), and modifier groups/options (size, sugar level, toppings, price delta). | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| | **Resep & HPP** | Versioned Bill of Materials (recipe ingredients & quantities per product) with automatic COGS/HPP estimation and stock deduction integration. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
+| **Finance** | **Pembayaran** | Audit log of all `CASH` & electronic (`QRIS` / `DEBIT` / `CREDIT`) transactions, status inquiry (`check`), manual expiry, and authorized partial/full refunds. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| | **Shift Kasir** | Open shift with opening float, record cash-in/cash-out drawer movements, close shift with counted cash variance calculation, and manager variance approval. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| | **Struk** | Immutable receipt snapshots (`58mm`/`80mm` thermal print CSS) with audited reprint counter & reason logging. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| **Inventory** | **Stok & Mutasi** | Track raw ingredients, units & conversions, stock balances, manual adjustments, low-stock threshold alerts, and stock opname reconciliation. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
+| | **Supplier & PO** | Manage suppliers and record purchase receipts to restock ingredient balances automatically. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
+| **Loyalty & Reports** | **Member & Poin** | Register loyalty members, inspect immutable points ledger (earn/redeem), and perform authorized manual point adjustments. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| | **Laporan** | Sales report, product performance, payment method breakdown, and voids/refunds reconciliation. | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| **Administration** | **User & Role** | Create/update users, assign 8-role RBAC permissions, inspect employees, and trigger password resets. | `SUPER_ADMIN`, `OWNER` |
+| | **Audit Log** | Immutable audit trail of sensitive actions (logins, discounts, cancellations, refunds, reprints, shift approvals, settings changes). | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| | **WhatsApp Gateway** | Sandbox status for GOWA (`Online`/`Offline`), device config, allowed test recipients, notification toggles (`ORDER_CREATED`, `PAYMENT_SUCCESS`, `ORDER_READY`, `RECEIPT_ISSUED`, `LOW_STOCK`), connection test, delivery logs, and dead-letter retry (secrets never displayed). | `SUPER_ADMIN`, `OWNER`, `MANAGER` *(read)* |
+| | **Pengaturan** | Edit **Identitas Outlet** (`outlet_name`, `outlet_address`, `outlet_phone`, `receipt_footer` — updates sidebar & receipts live), **PPN/Service Charge**, **stock deduction trigger** (`PAYMENT_SUCCEEDED` / `ORDER_SUBMITTED`), and **negative stock policy** (`WARN` / `BLOCK` / `ALLOW`). | `SUPER_ADMIN`, `OWNER` |
 
 ### Core Advantages
 | Advantage | How Reverside POS Delivers |
