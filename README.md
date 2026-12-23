@@ -1,6 +1,8 @@
 <div align="center">
 
-# ☕ Reverside POS
+<img src="docs/assets/reverside-logo.png" alt="Reverside POS Logo" width="110" />
+
+# Reverside POS
 
 **Modern Point of Sale (POS) System for Cafés & Restaurants**
 
@@ -30,7 +32,7 @@ Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **Pos
 | **Multi-Outlet & Dynamic Branding** | Tenant-scoped queries (`outlet_id`), editable store name & phone in **Settings → Outlet Identity** displayed live under **Reverside POS** |
 | **Modern UX** | **Light / Night mode** toggle, collapsible sidebar, expressive feedback animations (`ActionFeedbackOverlay`), responsive layout |
 | **Desktop App (Tauri v2)** | Lightweight native installers (`.deb`, `.rpm`, `.AppImage`, Windows `.exe`/`.msi`), dynamic backend URL, signed auto-updater banner (`tauri-plugin-updater`) |
-| **Security & Reliability** | Argon2id password hashing, DB-backed sessions, 8-role RBAC, fail-closed production config, rate limiting, transactional outbox, hardened Docker containers (`cap_drop: [ALL]`, `read_only: true`) |
+| **Security & Reliability** | Argon2id password hashing, DB-backed sessions, 8-role RBAC, fail-closed production config, login/admin rate limiting, transactional outbox, hardened `pos-backend` container (`cap_drop: [ALL]`, `read_only: true`) |
 
 ---
 
@@ -87,7 +89,7 @@ Full-stack, multi-outlet-ready POS built with **Rust/Axum**, **React 18**, **Pos
 | **Zero Double-Charge & Double-Booking** | Idempotency keys on checkout and row-level PostgreSQL locking on dining tables (verified under `10x` concurrent payments & `5x` concurrent table orders). |
 | **Failure-Isolated Integrations** | GOWA WhatsApp runs via a transactional outbox worker on an isolated SQLite container — POS checkout succeeds even when messaging is offline. |
 | **Multi-Channel Ready** | Supports `DINE_IN`, `TAKEAWAY`, and `ONLINE` (`Web`, `GoFood`, `GrabFood`, `ShopeeFood`, `WhatsApp` + external order reference) in one cashier workflow. |
-| **Security by Default** | Argon2id password hashing, DB-backed sessions, 8-role backend-enforced RBAC, tenant-scoped `outlet_id` queries, constant-time SHA-512 webhook verification, and hardened containers (`cap_drop: [ALL]`, `read_only: true`). |
+| **Security by Default** | Argon2id password hashing, DB-backed sessions, 8-role backend-enforced RBAC, tenant-scoped `outlet_id` queries, constant-time SHA-512 webhook verification, and hardened `pos-backend` container (`cap_drop: [ALL]`, `read_only: true`). |
 | **Lightweight Native Desktop** | Tauri v2 installer (~4.7 MB `.deb` vs 100+ MB Electron) with built-in signed auto-updater (`tauri-plugin-updater`) and cross-platform Windows `.exe`/`.msi` CI build. |
 | **Expressive Cashier Feedback** | Clear visual pop/burst feedback on order & payment success and shake alerts on cancellations (`ActionFeedbackOverlay`) so cashiers never miss state changes. |
 
@@ -148,8 +150,8 @@ flowchart LR
 - **Backend:** Rust, Axum 0.7, Tokio, SQLx 0.8, `rust_decimal`, Argon2id, Tracing
 - **Frontend:** React 18, TypeScript, Vite, Tailwind CSS (Atomic Design: `atoms`, `molecules`, `organisms`, `templates`, `pages`)
 - **Desktop:** Tauri v2 (`tauri-plugin-updater`, `tauri-plugin-process`)
-- **Database:** PostgreSQL 16 (`postgres:16-alpine`), automatic non-destructive SQLx migrations (`0001`–`0007`)
-- **Testing:** Cargo unit tests (`41`), Vitest + Testing Library (`11`), Playwright Chromium E2E (`3`)
+- **Database:** PostgreSQL 16 (`postgres:16-alpine`), automatic non-destructive SQLx migrations (`0001`–`0008`)
+- **Testing:** Cargo unit tests (`43`), Vitest + Testing Library (`11`), Playwright Chromium E2E (`3`)
 - **Infrastructure:** Docker Compose with isolated internal networks, healthchecks, resource limits, and log rotation
 
 ---
@@ -256,7 +258,7 @@ npx playwright test
 
 | Suite | Latest Verified Result |
 |---|---|
-| Rust unit tests (`cargo test --lib --locked`) | `41 / 41 PASS` |
+| Rust unit tests (`cargo test --lib --locked`) | `43 / 43 PASS` |
 | Backend integration, RBAC & concurrency (`pos_dev_test`) | `67 / 67 PASS` |
 | Frontend Vitest + Testing Library | `11 / 11 PASS` |
 | Browser E2E (Playwright Chromium) | `3 / 3 PASS` |
@@ -269,7 +271,7 @@ npx playwright test
 
 ```text
 Reverside-POS/
-├── backend/              # Rust/Axum API, services, SQLx migrations (0001–0007)
+├── backend/              # Rust/Axum API, services, SQLx migrations (0001–0008)
 ├── frontend/             # React 18 SPA (Atomic Design) + Vitest + Playwright E2E
 │   └── src-tauri/        # Tauri v2 desktop wrapper & updater plugin
 ├── .github/workflows/    # Windows Tauri installer CI workflow
