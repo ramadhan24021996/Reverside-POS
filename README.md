@@ -190,14 +190,30 @@ chmod +x setup.sh && ./setup.sh
 
 ---
 
-## 🖥 Desktop App (Tauri v2)
+## 🖥 Desktop App (Tauri v2) & Mobile (HP / Tablet)
 
-### Build Windows Installer (`.exe` / `.msi`) via GitHub Actions *(Recommended)*
+### Download Windows Installer (`.exe` / `.msi`)
+[![Download Windows Installer](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe%20%2F%20.msi)-0078D6?style=for-the-badge&logo=windows)](https://github.com/ramadhan24021996/Reverside-POS/releases/latest)
+
+> **Catatan:** Jika halaman Releases belum muncul, jalankan workflow **Build Windows Desktop (Tauri)** di tab **Actions** dengan mengisi **`release_tag`** (mis. `v1.0.0`) untuk menerbitkan installer `.exe`, `.msi`, dan `latest.json` secara otomatis.
+
+### Build Windows Installer via GitHub Actions *(Recommended)*
 No local Rust or Visual Studio installation required:
 1. Open the **Actions** tab on GitHub.
 2. Select **Build Windows Desktop (Tauri)** → **Run workflow**.
-3. Enter your backend server URL (e.g., `http://192.168.1.10:8080` or `https://pos.yourdomain.com`).
-4. Download the generated `.exe` (NSIS) and `.msi` artifacts.
+3. Enter `api_base_url` (e.g., `http://192.168.1.10:8080` or `https://pos.yourdomain.com`) and optional `release_tag` (`v1.0.0`) to publish directly to GitHub Releases.
+4. Download `.exe` (NSIS) and `.msi` from **Releases** or workflow artifacts.
+
+### Menggunakan dari HP / Tablet (Android & iPhone)
+HP Waiter, Kasir, atau Owner dapat langsung membuka Reverside POS di WiFi toko tanpa perlu install APK:
+1. Di **PC Master**, pastikan `.env` mengizinkan akses LAN pada frontend saja:
+   ```env
+   FRONTEND_BIND=0.0.0.0
+   CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://192.168.1.10:3000,tauri://localhost,http://tauri.localhost,https://tauri.localhost
+   ```
+   *(Port `5432` PostgreSQL tetap tertutup dan API diakses aman melalui Nginx proxy di `:3000`.)*
+2. Di **HP Android / iPhone** (WiFi yang sama), buka browser ke `http://192.168.1.10:3000` (ganti dengan IP PC Master).
+3. Ketuk menu browser → **Add to Home Screen / Tambahkan ke Layar Utama** agar muncul sebagai ikon aplikasi di layar HP. *(Untuk akses dari luar toko, gunakan domain HTTPS.)*
 
 ### Build Locally on Windows (PowerShell)
 **Prerequisites:** Node.js 20+, Rustup (MSVC), Visual Studio Build Tools 2022 (*Desktop development with C++*), WebView2 Runtime.
