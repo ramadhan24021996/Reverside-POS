@@ -48,7 +48,7 @@ pub struct UserInfo {
     pub permissions: Vec<String>,
 }
 
-fn client_ip_from_headers(headers: &HeaderMap) -> String {
+pub(crate) fn client_ip_from_headers(headers: &HeaderMap) -> String {
     if let Some(val) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
         let s = val.trim();
         if !s.is_empty() {

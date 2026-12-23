@@ -58,7 +58,9 @@ services:
         required: true
     environment:
       APP_ENV: ${APP_ENV:-development}
-      DATABASE_URL: postgres://${POSTGRES_USER:-pos_user}:${POSTGRES_PASSWORD:-change_me_dev_password_only}@postgres:5432/${POSTGRES_DB:-pos_cafe_resto}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-pos_user}:${POSTGRES_PASSWORD:-change_me_dev_password_only}@postgres:5432/${POSTGRES_DB:-pos_cafe_resto}}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-}
+      RUN_MIGRATIONS_ON_STARTUP: ${RUN_MIGRATIONS_ON_STARTUP:-false}
       BIND_ADDR: 0.0.0.0:8080
       RUST_LOG: ${RUST_LOG:-info,pos_backend=debug}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
@@ -73,6 +75,14 @@ services:
       LOGIN_RATE_LIMIT_WINDOW_SECS: ${LOGIN_RATE_LIMIT_WINDOW_SECS:-60}
       ADMIN_RATE_LIMIT_MAX: ${ADMIN_RATE_LIMIT_MAX:-30}
       ADMIN_RATE_LIMIT_WINDOW_SECS: ${ADMIN_RATE_LIMIT_WINDOW_SECS:-60}
+      PAYMENT_WRITE_RATE_LIMIT_MAX: ${PAYMENT_WRITE_RATE_LIMIT_MAX:-30}
+      PAYMENT_WRITE_RATE_LIMIT_WINDOW_SECS: ${PAYMENT_WRITE_RATE_LIMIT_WINDOW_SECS:-60}
+      PAYMENT_READ_RATE_LIMIT_MAX: ${PAYMENT_READ_RATE_LIMIT_MAX:-120}
+      PAYMENT_READ_RATE_LIMIT_WINDOW_SECS: ${PAYMENT_READ_RATE_LIMIT_WINDOW_SECS:-60}
+      SSE_TICKET_RATE_LIMIT_MAX: ${SSE_TICKET_RATE_LIMIT_MAX:-20}
+      SSE_TICKET_RATE_LIMIT_WINDOW_SECS: ${SSE_TICKET_RATE_LIMIT_WINDOW_SECS:-60}
+      WEBHOOK_RATE_LIMIT_MAX: ${WEBHOOK_RATE_LIMIT_MAX:-120}
+      WEBHOOK_RATE_LIMIT_WINDOW_SECS: ${WEBHOOK_RATE_LIMIT_WINDOW_SECS:-60}
       OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-1000}
       GOWA_BASE_URL: ${GOWA_BASE_URL:-http://pos-gowa-sandbox:3000}
       GOWA_WEBHOOK_TOLERANCE_SECS: ${GOWA_WEBHOOK_TOLERANCE_SECS:-300}
@@ -103,6 +113,21 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     cpus: "0.5"
+    pids_limit: 64
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETGID
+      - SETUID
     logging:
       driver: "json-file"
       options:

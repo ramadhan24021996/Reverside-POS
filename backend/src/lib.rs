@@ -23,5 +23,9 @@ pub struct AppState {
     pub sse_tickets: SseTicketStore,
     pub login_limiter: RateLimiter,
     pub admin_limiter: RateLimiter,
+    pub payment_write_limiter: RateLimiter,
+    pub payment_read_limiter: RateLimiter,
+    pub sse_ticket_limiter: RateLimiter,
+    pub webhook_limiter: RateLimiter,
     pub integration_metrics: Arc<IntegrationMetrics>,
 }

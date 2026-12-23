@@ -14,6 +14,8 @@ pub fn clamp_gowa_max_attempts(val: i32) -> i32 {
 pub struct Config {
     pub app_env: String,
     pub database_url: String,
+    pub migration_database_url: Option<String>,
+    pub run_migrations_on_startup: bool,
     pub bind_addr: String,
     pub session_ttl_hours: i64,
     pub payment_webhook_secret: String,
@@ -25,6 +27,14 @@ pub struct Config {
     pub login_rate_limit_window_secs: u64,
     pub admin_rate_limit_max: usize,
     pub admin_rate_limit_window_secs: u64,
+    pub payment_write_rate_limit_max: usize,
+    pub payment_write_rate_limit_window_secs: u64,
+    pub payment_read_rate_limit_max: usize,
+    pub payment_read_rate_limit_window_secs: u64,
+    pub sse_ticket_rate_limit_max: usize,
+    pub sse_ticket_rate_limit_window_secs: u64,
+    pub webhook_rate_limit_max: usize,
+    pub webhook_rate_limit_window_secs: u64,
     pub outbox_poll_interval_ms: u64,
     pub gowa_base_url: String,
     pub gowa_basic_auth: String,
@@ -177,6 +187,13 @@ impl Config {
                 format!("postgres://pos_user:{DEFAULT_DEV_DB_PASSWORD}@localhost:5432/pos_cafe_resto")
             }
         });
+        let migration_database_url = env::var("MIGRATION_DATABASE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let run_migrations_on_startup = env::var("RUN_MIGRATIONS_ON_STARTUP")
+            .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
+            .unwrap_or(true);
         let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
         let session_ttl_hours = env::var("SESSION_TTL_HOURS")
             .ok()
@@ -217,6 +234,38 @@ impl Config {
             .and_then(|v| v.parse().ok())
             .unwrap_or(30);
         let admin_rate_limit_window_secs = env::var("ADMIN_RATE_LIMIT_WINDOW_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        let payment_write_rate_limit_max = env::var("PAYMENT_WRITE_RATE_LIMIT_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30);
+        let payment_write_rate_limit_window_secs = env::var("PAYMENT_WRITE_RATE_LIMIT_WINDOW_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        let payment_read_rate_limit_max = env::var("PAYMENT_READ_RATE_LIMIT_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120);
+        let payment_read_rate_limit_window_secs = env::var("PAYMENT_READ_RATE_LIMIT_WINDOW_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        let sse_ticket_rate_limit_max = env::var("SSE_TICKET_RATE_LIMIT_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let sse_ticket_rate_limit_window_secs = env::var("SSE_TICKET_RATE_LIMIT_WINDOW_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        let webhook_rate_limit_max = env::var("WEBHOOK_RATE_LIMIT_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120);
+        let webhook_rate_limit_window_secs = env::var("WEBHOOK_RATE_LIMIT_WINDOW_SECS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(60);
@@ -281,6 +330,8 @@ impl Config {
         Self {
             app_env,
             database_url,
+            migration_database_url,
+            run_migrations_on_startup,
             bind_addr,
             session_ttl_hours,
             payment_webhook_secret,
@@ -292,6 +343,14 @@ impl Config {
             login_rate_limit_window_secs,
             admin_rate_limit_max,
             admin_rate_limit_window_secs,
+            payment_write_rate_limit_max,
+            payment_write_rate_limit_window_secs,
+            payment_read_rate_limit_max,
+            payment_read_rate_limit_window_secs,
+            sse_ticket_rate_limit_max,
+            sse_ticket_rate_limit_window_secs,
+            webhook_rate_limit_max,
+            webhook_rate_limit_window_secs,
             outbox_poll_interval_ms,
             gowa_base_url,
             gowa_basic_auth,
@@ -344,6 +403,8 @@ mod tests {
         Config {
             app_env: "production".to_string(),
             database_url: "postgres://pos_user:StrongUniqueProdPass_9988@db:5432/pos".to_string(),
+            migration_database_url: None,
+            run_migrations_on_startup: false,
             bind_addr: "0.0.0.0:8080".to_string(),
             session_ttl_hours: 8,
             payment_webhook_secret: "a_very_strong_random_secret_at_least_32_chars".to_string(),
@@ -355,6 +416,14 @@ mod tests {
             login_rate_limit_window_secs: 60,
             admin_rate_limit_max: 30,
             admin_rate_limit_window_secs: 60,
+            payment_write_rate_limit_max: 30,
+            payment_write_rate_limit_window_secs: 60,
+            payment_read_rate_limit_max: 120,
+            payment_read_rate_limit_window_secs: 60,
+            sse_ticket_rate_limit_max: 20,
+            sse_ticket_rate_limit_window_secs: 60,
+            webhook_rate_limit_max: 120,
+            webhook_rate_limit_window_secs: 60,
             outbox_poll_interval_ms: 1000,
             gowa_base_url: String::new(),
             gowa_basic_auth: String::new(),

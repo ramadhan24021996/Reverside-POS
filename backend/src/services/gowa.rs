@@ -571,6 +571,73 @@ impl GowaClient {
         Ok(body)
     }
 
+    /// Request a short-lived QR code image from GOWA `/devices/{device_id}/login` and return as a data URL.
+    /// Never exposes `GOWA_BASE_URL` or `GOWA_BASIC_AUTH` to the browser.
+    pub async fn fetch_login_qr(&self, device_id: &str) -> Result<(String, u64), String> {
+        if !self.is_configured() {
+            return Err("GOWA_BASE_URL belum dikonfigurasi".to_string());
+        }
+        let device_id = validate_device_id(device_id)
+            .ok_or_else(|| "Device ID GOWA tidak valid".to_string())?;
+        let login_url = format!("{}/devices/{}/login", self.base_url, device_id);
+        let resp = self
+            .apply_auth(self.http.get(&login_url).header("X-Device-Id", &device_id))
+            .send()
+            .await
+            .map_err(|e| format!("Gagal meminta QR pairing GOWA: {e}"))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Respons QR GOWA tidak valid: {e}"))?;
+        if !status.is_success() {
+            let msg = body
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Gagal meminta QR pairing");
+            return Err(format!("GOWA HTTP {}: {msg}", status.as_u16()));
+        }
+
+        let qr_link = body
+            .pointer("/results/qr_link")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "QR link tidak tersedia (kemungkinan device sudah login)".to_string())?;
+        let qr_duration = body
+            .pointer("/results/qr_duration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(30);
+
+        // Extract path only and enforce `/statics/qrcode/` prefix to avoid SSRF via untrusted URLs
+        let qr_path = if let Some(idx) = qr_link.find("/statics/qrcode/") {
+            &qr_link[idx..]
+        } else {
+            return Err("Path QR GOWA tidak sesuai pola yang diizinkan".to_string());
+        };
+        if qr_path.contains("..") || qr_path.contains('?') || qr_path.contains('#') {
+            return Err("Path QR GOWA mengandung karakter tidak valid".to_string());
+        }
+
+        let img_url = format!("{}{}", self.base_url, qr_path);
+        let img_resp = self
+            .apply_auth(self.http.get(&img_url))
+            .send()
+            .await
+            .map_err(|e| format!("Gagal mengunduh gambar QR GOWA: {e}"))?;
+        if !img_resp.status().is_success() {
+            return Err(format!("Gagal mengunduh gambar QR (HTTP {})", img_resp.status().as_u16()));
+        }
+        let bytes = img_resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Gagal membaca byte QR: {e}"))?;
+        if bytes.is_empty() || bytes.len() > 512 * 1024 {
+            return Err("Ukuran gambar QR tidak valid".to_string());
+        }
+
+        let data_url = format!("data:image/png;base64,{}", BASE64.encode(&bytes));
+        Ok((data_url, qr_duration))
+    }
+
     /// Send text message via GOWA v10.7.0 `POST /send/message`.
     /// Validates HTTP status, JSON schema, and mandatory non-empty `results.message_id` (GOWA-009, GOWA-010).
     pub async fn send_text(

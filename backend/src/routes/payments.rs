@@ -123,6 +123,20 @@ pub struct CashPaymentReq {
     pub tendered_amount: Decimal,
 }
 
+fn enforce_payment_rate_limit(
+    limiter: &crate::rate_limit::RateLimiter,
+    key: &str,
+    msg: &str,
+) -> AppResult<()> {
+    if let Err(retry) = limiter.check(key) {
+        return Err(AppError::too_many_requests(
+            format!("{msg} Coba lagi dalam {retry} detik."),
+            retry,
+        ));
+    }
+    Ok(())
+}
+
 async fn pay_cash(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -130,6 +144,11 @@ async fn pay_cash(
     Json(req): Json<CashPaymentReq>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.create")?;
+    enforce_payment_rate_limit(
+        &state.payment_write_limiter,
+        &format!("payw:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak transaksi pembayaran.",
+    )?;
     let idem_key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -273,6 +292,11 @@ async fn create_qris_payment(
     Json(req): Json<InitiateElectronicReq>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.create")?;
+    enforce_payment_rate_limit(
+        &state.payment_write_limiter,
+        &format!("payw:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak permintaan pembuatan QRIS.",
+    )?;
     let method = req
         .payment_method
         .as_deref()
@@ -292,6 +316,11 @@ async fn initiate_electronic(
     Json(req): Json<InitiateElectronicReq>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.create")?;
+    enforce_payment_rate_limit(
+        &state.payment_write_limiter,
+        &format!("payw:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak inisiasi pembayaran elektronik.",
+    )?;
     let method = req
         .method
         .as_deref()
@@ -522,6 +551,11 @@ async fn get_payment_status(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.view")?;
+    enforce_payment_rate_limit(
+        &state.payment_read_limiter,
+        &format!("payr:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak permintaan status pembayaran.",
+    )?;
     let r = sqlx::query(
         r#"
         SELECT p.id, p.order_id, o.order_number, p.payment_ref, p.method, p.provider,
@@ -572,6 +606,11 @@ async fn check_payment_status(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.view")?;
+    enforce_payment_rate_limit(
+        &state.payment_read_limiter,
+        &format!("payr:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak pengecekan status pembayaran.",
+    )?;
     let p = sqlx::query(
         r#"
         SELECT id, order_id, provider, provider_order_id, provider_ref, amount, status
@@ -710,6 +749,11 @@ async fn expire_payment(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.create")?;
+    enforce_payment_rate_limit(
+        &state.payment_write_limiter,
+        &format!("payw:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak permintaan expire pembayaran.",
+    )?;
     let p = sqlx::query(
         "SELECT id, provider, provider_order_id, provider_ref, status FROM payments WHERE id = $1 AND outlet_id = $2",
     )
@@ -824,6 +868,12 @@ async fn midtrans_webhook(
     headers: HeaderMap,
     body: String,
 ) -> AppResult<Json<Value>> {
+    let ip = crate::routes::auth::client_ip_from_headers(&headers);
+    enforce_payment_rate_limit(
+        &state.webhook_limiter,
+        &format!("wh:midtrans:{ip}"),
+        "Terlalu banyak callback webhook.",
+    )?;
     let midtrans = MidtransProvider::from_config(&state.config);
     let payload_hash = hex::encode(Sha256::digest(body.as_bytes()));
 
@@ -1124,6 +1174,12 @@ async fn payment_webhook(
     headers: HeaderMap,
     body: String,
 ) -> AppResult<Json<Value>> {
+    let ip = crate::routes::auth::client_ip_from_headers(&headers);
+    enforce_payment_rate_limit(
+        &state.webhook_limiter,
+        &format!("wh:generic:{ip}"),
+        "Terlalu banyak callback webhook.",
+    )?;
     process_webhook_inner(&state, &headers, &body, None, Some("webhook")).await
 }
 
@@ -1246,6 +1302,11 @@ async fn refund_payment(
     Json(req): Json<RefundReq>,
 ) -> AppResult<Json<Value>> {
     auth.require_permission("payment.refund")?;
+    enforce_payment_rate_limit(
+        &state.payment_write_limiter,
+        &format!("payw:{}:{}", auth.outlet_id, auth.user_id),
+        "Terlalu banyak permintaan refund.",
+    )?;
     if req.amount <= Decimal::ZERO || req.reason.trim().is_empty() {
         return Err(AppError::bad_request("Nominal refund dan alasan wajib diisi"));
     }

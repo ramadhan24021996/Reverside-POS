@@ -7,6 +7,13 @@ on:
         description: "Backend API Base URL (contoh: http://192.168.1.10:8080 atau https://pos.domain.com)"
         required: true
         default: "http://127.0.0.1:8080"
+      release_tag:
+        description: "Opsional: Tag GitHub Release (contoh: v1.0.0) untuk publish .exe/.msi + latest.json"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -15,10 +22,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -43,10 +50,53 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx @tauri-apps/cli@2 build --bundles nsis,msi
 
+      - name: Generate latest.json for Tauri Auto-Updater
+        if: ${{ github.event.inputs.release_tag != '' }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          $version = $tag.TrimStart('v')
+          $sigFile = Get-ChildItem -Path "frontend/src-tauri/target/release/bundle/nsis/*.exe.sig" | Select-Object -First 1
+          $exeFile = Get-ChildItem -Path "frontend/src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if ($sigFile -and $exeFile) {
+            $sig = (Get-Content -Raw $sigFile.FullName).Trim()
+            $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$($exeFile.Name)"
+            $json = @{
+              version = $version
+              notes = "Reverside POS Desktop $tag"
+              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              platforms = @{
+                "windows-x86_64" = @{
+                  signature = $sig
+                  url = $url
+                }
+              }
+            } | ConvertTo-Json -Depth 5
+            $json | Out-File -Encoding utf8NoBOM -FilePath "latest.json"
+            Write-Host "Generated latest.json for $url"
+          } else {
+            Write-Warning "No .exe.sig found (set TAURI_SIGNING_PRIVATE_KEY secret to enable signed auto-updates)."
+          }
+
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
           name: reverside-pos-windows-installers
           path: |
             frontend/src-tauri/target/release/bundle/nsis/*.exe
+            frontend/src-tauri/target/release/bundle/nsis/*.sig
             frontend/src-tauri/target/release/bundle/msi/*.msi
+            frontend/src-tauri/target/release/bundle/msi/*.sig
+
+      - name: Publish GitHub Release
+        if: ${{ github.event.inputs.release_tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag }}
+          name: Reverside POS ${{ github.event.inputs.release_tag }}
+          files: |
+            frontend/src-tauri/target/release/bundle/nsis/*.exe
+            frontend/src-tauri/target/release/bundle/nsis/*.sig
+            frontend/src-tauri/target/release/bundle/msi/*.msi
+            frontend/src-tauri/target/release/bundle/msi/*.sig
+            latest.json

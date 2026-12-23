@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { RefreshCw, Send, RotateCcw, ShieldAlert, CheckCircle2, XCircle } from 'lucide-react';
+import { RefreshCw, Send, RotateCcw, ShieldAlert, CheckCircle2, XCircle, X, QrCode } from 'lucide-react';
 import { Badge, Button, Card, Checkbox, Spinner, TextInput, statusTone } from '../atoms';
 import { FormField, MetricCard, NotificationBanner } from '../molecules';
 import { apiFetch } from '../../lib/api';
@@ -25,6 +25,9 @@ export const WhatsAppIntegrationPage: React.FC = () => {
   const [testPhone, setTestPhone] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [qrData, setQrData] = useState<{ device_id: string; qr_data_url: string; expires_at: number } | null>(null);
+  const [qrSecsLeft, setQrSecsLeft] = useState(0);
+  const [qrLoading, setQrLoading] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error' | 'info'; message: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -48,6 +51,26 @@ export const WhatsAppIntegrationPage: React.FC = () => {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!qrData) {
+      setQrSecsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((qrData.expires_at - Date.now()) / 1000));
+      setQrSecsLeft(left);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [qrData]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,12 +127,62 @@ export const WhatsAppIntegrationPage: React.FC = () => {
     }
   };
 
+  const handleRequestQr = async () => {
+    if (!canManage) return;
+    setQrLoading(true);
+    try {
+      const res = await apiFetch<{ device_id: string; qr_data_url: string; qr_duration_secs: number }>(
+        '/integrations/whatsapp/pairing-qr',
+        { method: 'POST' },
+      );
+      setQrData({
+        device_id: res.device_id,
+        qr_data_url: res.qr_data_url,
+        expires_at: Date.now() + (res.qr_duration_secs || 30) * 1000,
+      });
+      setNotice({ type: 'info', message: `QR pairing ${res.device_id} siap. Scan lewat WhatsApp → Perangkat Tertaut.` });
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
   if (loading || !status || !config) return <Spinner label="Memuat status WhatsApp Gateway..." />;
 
   const stats = status.outbox_stats || {};
 
   return (
     <div className="space-y-4">
+      {notice && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 max-w-sm rounded-xl px-4 py-3 shadow-2xl border flex items-start gap-2.5 text-sm font-medium transition-all ${
+            notice.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-400'
+              : notice.type === 'warning'
+              ? 'bg-amber-600 text-white border-amber-400'
+              : notice.type === 'error'
+              ? 'bg-red-600 text-white border-red-400'
+              : 'bg-stone-800 text-white border-stone-600'
+          }`}
+        >
+          {notice.type === 'success' ? (
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+          ) : (
+            <XCircle className="w-5 h-5 shrink-0 mt-0.5" />
+          )}
+          <span className="flex-1 leading-snug">{notice.message}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Tutup notifikasi"
+            className="opacity-80 hover:opacity-100 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <NotificationBanner
         type="warning"
         message="Mode SANDBOX aktif — pengiriman dibatasi hanya untuk nomor whitelist uji. Tidak ada secret/credential ditampilkan di UI. Status SENT berarti GOWA menerima request; DELIVERED hanya setelah webhook message.ack terverifikasi."
@@ -252,6 +325,39 @@ export const WhatsAppIntegrationPage: React.FC = () => {
               <RefreshCw className="w-4 h-4" /> Refresh Status
             </Button>
           </div>
+
+          {canManage && (
+            <div className="border-t border-stone-200 pt-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-stone-900">Pairing WhatsApp (Scan QR)</h3>
+                <Badge tone={status.device_status?.results?.is_logged_in ? 'green' : 'amber'}>
+                  {status.device_status?.results?.is_logged_in ? 'Sudah Login' : 'Belum Login'}
+                </Badge>
+              </div>
+              <Button
+                variant="secondary"
+                className="w-full"
+                loading={qrLoading}
+                onClick={handleRequestQr}
+              >
+                <QrCode className="w-4 h-4" /> {qrData ? 'Refresh QR Pairing' : 'Tampilkan QR Pairing'}
+              </Button>
+              {qrData && (
+                <div className="rounded-xl border border-stone-200 p-3 text-center space-y-2 bg-stone-50">
+                  <img
+                    src={qrData.qr_data_url}
+                    alt={`QR Pairing ${qrData.device_id}`}
+                    className={`w-44 h-44 mx-auto bg-white p-2 rounded-lg border border-stone-200 ${qrSecsLeft === 0 ? 'opacity-35 grayscale' : ''}`}
+                  />
+                  <p className="text-[11px] text-stone-600">
+                    {qrSecsLeft > 0
+                      ? `Scan via WhatsApp → Perangkat Tertaut (${qrSecsLeft} dtk)`
+                      : 'QR kedaluwarsa — klik Refresh QR Pairing.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </Card>
       </div>
 

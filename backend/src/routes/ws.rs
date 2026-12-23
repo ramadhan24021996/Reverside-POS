@@ -33,6 +33,13 @@ async fn issue_sse_ticket(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> AppResult<Json<Value>> {
+    let key = format!("sse:{}:{}", auth.outlet_id, auth.user_id);
+    if let Err(retry) = state.sse_ticket_limiter.check(&key) {
+        return Err(AppError::too_many_requests(
+            format!("Terlalu banyak permintaan tiket SSE. Coba lagi dalam {retry} detik."),
+            retry,
+        ));
+    }
     let ticket = state.sse_tickets.issue(auth);
     Ok(Json(json!({
         "ticket": ticket,

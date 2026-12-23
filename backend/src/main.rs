@@ -35,17 +35,48 @@ async fn main() {
         .validate()
         .unwrap_or_else(|e| panic!("Konfigurasi tidak valid: {e}"));
 
+    let migrate_only = std::env::args().any(|a| a == "--migrate-only");
+    if migrate_only {
+        let mig_url = config
+            .migration_database_url
+            .as_deref()
+            .unwrap_or(&config.database_url);
+        tracing::info!("Menjalankan migrasi database (--migrate-only)...");
+        db::run_migrations(mig_url)
+            .await
+            .expect("Gagal menjalankan migrasi database");
+        tracing::info!("Migrasi database selesai.");
+        return;
+    }
+
     tracing::info!(
         app_env = %config.app_env,
         dev_seed = config.enable_dev_seed,
         cookie_secure = config.cookie_secure,
         notif_worker = config.notification_worker_enabled,
-        "Menghubungkan ke PostgreSQL dan menjalankan migrasi..."
+        run_migrations = config.run_migrations_on_startup,
+        "Menghubungkan ke PostgreSQL..."
     );
 
-    let pool = db::connect_and_migrate(&config.database_url, config.enable_dev_seed)
+    if config.run_migrations_on_startup {
+        let mig_url = config
+            .migration_database_url
+            .as_deref()
+            .unwrap_or(&config.database_url);
+        db::run_migrations(mig_url)
+            .await
+            .expect("Gagal menjalankan migrasi PostgreSQL");
+    }
+
+    let pool = db::connect_pool(&config.database_url)
         .await
-        .expect("Gagal menghubungkan ke PostgreSQL atau menjalankan migrasi");
+        .expect("Gagal menghubungkan ke PostgreSQL");
+
+    if config.enable_dev_seed {
+        db::seed_dev_users(&pool)
+            .await
+            .expect("Gagal melakukan dev seed users");
+    }
 
     let origins: Vec<HeaderValue> = config
         .cors_allowed_origins
@@ -80,6 +111,22 @@ async fn main() {
     let admin_limiter = RateLimiter::new(
         config.admin_rate_limit_max,
         config.admin_rate_limit_window_secs,
+    );
+    let payment_write_limiter = RateLimiter::new(
+        config.payment_write_rate_limit_max,
+        config.payment_write_rate_limit_window_secs,
+    );
+    let payment_read_limiter = RateLimiter::new(
+        config.payment_read_rate_limit_max,
+        config.payment_read_rate_limit_window_secs,
+    );
+    let sse_ticket_limiter = RateLimiter::new(
+        config.sse_ticket_rate_limit_max,
+        config.sse_ticket_rate_limit_window_secs,
+    );
+    let webhook_limiter = RateLimiter::new(
+        config.webhook_rate_limit_max,
+        config.webhook_rate_limit_window_secs,
     );
 
     // H-05: Publish canonical retry limit from Config for all transactional enqueue callers
@@ -125,6 +172,10 @@ async fn main() {
         sse_tickets,
         login_limiter,
         admin_limiter,
+        payment_write_limiter,
+        payment_read_limiter,
+        sse_ticket_limiter,
+        webhook_limiter,
         integration_metrics,
     };
 

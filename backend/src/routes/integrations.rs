@@ -36,6 +36,7 @@ pub fn router() -> Router<AppState> {
             get(get_config).put(update_config),
         )
         .route("/integrations/whatsapp/test", post(test_connection))
+        .route("/integrations/whatsapp/pairing-qr", post(request_pairing_qr))
         .route("/integrations/whatsapp/notifications", get(list_notifications))
         .route(
             "/integrations/whatsapp/notifications/:id/retry",
@@ -375,6 +376,59 @@ async fn test_connection(
     Ok(Json(json!({
         "gowa_reachable": healthy,
         "test_enqueued": enqueued,
+    })))
+}
+
+async fn request_pairing_qr(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("integration.manage")?;
+    if let Err(retry) = state
+        .admin_limiter
+        .check(&format!("wa_qr:{}:{}", auth.outlet_id, auth.user_id))
+    {
+        return Err(AppError::too_many_requests(
+            format!("Terlalu sering meminta QR pairing. Coba lagi dalam {retry} detik."),
+            retry,
+        ));
+    }
+
+    let raw_device_id: String = sqlx::query_scalar(
+        "SELECT device_id FROM whatsapp_device_configs WHERE outlet_id = $1",
+    )
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or_else(|| "pos-sandbox-1".to_string());
+
+    let device_id = validate_device_id(&raw_device_id)
+        .ok_or_else(|| AppError::bad_request("Device ID GOWA pada outlet tidak valid"))?;
+
+    let gowa = GowaClient::from_config(&state.config);
+    let (qr_data_url, qr_duration_secs) = gowa
+        .fetch_login_qr(&device_id)
+        .await
+        .map_err(AppError::bad_request)?;
+
+    let _ = write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "WHATSAPP_PAIRING_QR_REQUESTED",
+        "whatsapp_device_configs",
+        Some(&device_id),
+        "SUCCESS",
+        None,
+        Some(json!({ "qr_duration_secs": qr_duration_secs })),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "device_id": device_id,
+        "qr_data_url": qr_data_url,
+        "qr_duration_secs": qr_duration_secs,
     })))
 }
 

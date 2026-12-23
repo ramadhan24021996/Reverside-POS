@@ -2,13 +2,27 @@ use crate::auth::{hash_password, DEFAULT_OUTLET_ID};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
 
-pub async fn connect_and_migrate(database_url: &str, enable_dev_seed: bool) -> Result<PgPool, sqlx::Error> {
-    let pool = PgPoolOptions::new()
+/// Connect runtime PostgreSQL pool without running DDL migrations (least-privilege runtime).
+pub async fn connect_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
         .max_connections(15)
         .connect(database_url)
-        .await?;
+        .await
+}
 
+/// Run SQLx migrations using a dedicated migration role/URL.
+pub async fn run_migrations(database_url: &str) -> Result<(), sqlx::Error> {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(database_url)
+        .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    Ok(())
+}
+
+pub async fn connect_and_migrate(database_url: &str, enable_dev_seed: bool) -> Result<PgPool, sqlx::Error> {
+    run_migrations(database_url).await?;
+    let pool = connect_pool(database_url).await?;
 
     if enable_dev_seed {
         seed_dev_users(&pool).await?;
@@ -19,7 +33,7 @@ pub async fn connect_and_migrate(database_url: &str, enable_dev_seed: bool) -> R
 
 /// Seed development accounts with valid Argon2id hashes generated at runtime.
 /// Default dev password for all demo accounts: `demo1234` (documented in README; change immediately for production!).
-async fn seed_dev_users(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub async fn seed_dev_users(pool: &PgPool) -> Result<(), sqlx::Error> {
     let outlet_id = Uuid::parse_str(DEFAULT_OUTLET_ID).expect("valid default outlet uuid");
     let demo_users: Vec<(&str, &str, &str, &str, &str)> = vec![
         ("admin", "admin@kopisenja.local", "Budi Admin", "SUPER_ADMIN", "EMP-001"),
