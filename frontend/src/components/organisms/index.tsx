@@ -20,7 +20,6 @@ import {
   FileSearch,
   Settings,
   LogOut,
-  Coffee,
   Wifi,
   WifiOff,
   Menu,
@@ -143,9 +142,11 @@ export const ApplicationSidebar: React.FC<{
     <div className="flex flex-col h-full bg-stone-900 text-stone-200 w-64">
       <div className="px-4 py-4 flex items-center justify-between border-b border-stone-800">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
-            <Coffee className="w-5 h-5" />
-          </div>
+          <img
+            src="/logo-emblem.png"
+            alt="Reverside POS"
+            className="w-9 h-9 rounded-lg object-cover shrink-0 shadow-sm"
+          />
           <div className="min-w-0">
             <p className="font-bold text-sm text-white leading-tight truncate">Reverside POS</p>
             <p className="text-[11px] text-stone-300 leading-tight truncate">

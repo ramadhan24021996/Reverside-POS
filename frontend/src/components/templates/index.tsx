@@ -1,5 +1,4 @@
 import React from 'react';
-import { Coffee } from 'lucide-react';
 import { ApplicationHeader, ApplicationSidebar, type PageKey } from '../organisms';
 import { UpdateBanner } from '../molecules/UpdateBanner';
 import { apiFetch } from '../../lib/api';
@@ -10,9 +9,11 @@ export const AuthenticationTemplate: React.FC<{ children: React.ReactNode }> = (
   <div className="min-h-screen bg-gradient-to-br from-stone-900 via-stone-800 to-amber-950 flex items-center justify-center p-4">
     <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8">
       <div className="flex flex-col items-center mb-6 text-center">
-        <div className="w-14 h-14 rounded-2xl bg-amber-600 text-white flex items-center justify-center mb-3 shadow-lg">
-          <Coffee className="w-7 h-7" />
-        </div>
+        <img
+          src="/logo-emblem.png"
+          alt="Reverside POS"
+          className="w-14 h-14 rounded-2xl object-cover mb-3 shadow-lg"
+        />
         <h1 className="text-xl font-bold text-stone-900">Reverside POS</h1>
         <p className="text-xs text-stone-500 mt-0.5">POS Cafe &amp; Resto Management System</p>
       </div>
