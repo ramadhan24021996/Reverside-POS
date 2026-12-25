@@ -89,6 +89,9 @@ pub async fn run_outbox_dispatcher_with_shutdown(
         if let Err(e) = dispatch_pending_batch(&pool, &realtime).await {
             tracing::warn!(error = %e, "Outbox dispatcher batch error");
         }
+        if let Err(e) = crate::services::printing::dispatch_pending_lan_print_jobs(&pool).await {
+            tracing::warn!(error = %e, "LAN print job dispatcher error");
+        }
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
             _ = shutdown.changed() => {

@@ -101,13 +101,14 @@ Dokumen ini berisi daftar perbaikan yang **sudah selesai dikerjakan** beserta pa
 
 ### Tahap 4 — Printer Thermal (ESC/POS) & Auto-Dispatch Tiket
 
-Saat ini `backend/src/routes/printers.rs` baru melakukan tes koneksi TCP (`SENT`/`QUEUED`) dan belum mengirim byte ESC/POS maupun memicu `print_jobs` otomatis dari order/pembayaran.
+**Sudah selesai untuk printer LAN ESC/POS (`backend/src/services/printing.rs`):**
+- Formatter byte ESC/POS untuk **Test Print**, **Tiket Dapur/Bar (`TICKET`)**, dan **Struk Pembayaran (`RECEIPT`)** (lebar 58mm/80mm, auto-cut `GS V 66 0`, pembuka laci kasir `ESC p` khusus `CASH`, dan sanitasi karakter kontrol anti-injeksi).
+- Auto-dispatch `print_jobs` di dalam transaksi `submit_order_and_route_tx` (tiket `KITCHEN`/`BAR`) dan `finalize_verified_payment_tx` (struk `CASHIER`) + fallback otomatis dari `SLAVE` ke `MASTER` jika `SLAVE` gagal dijangkau.
+- Background dispatcher LAN (`dispatch_pending_lan_print_jobs`) dengan validasi target anti-SSRF dan timeout TCP ketat (2s connect / 3s write).
+- Endpoint `POST /printers/:id/test` kini mengirim byte ESC/POS nyata ke printer LAN.
 
-1. Tambahkan modul formatter **ESC/POS** (58mm / 80mm) untuk struk pembayaran, tiket dapur (`KITCHEN`), dan tiket bar (`BAR`).
-2. Panggil pembuatan `print_jobs` otomatis:
-   - Saat `submit_order` → kirim tiket ke printer `KITCHEN` / `BAR` sesuai `station_code` item.
-   - Saat pembayaran `SUCCEEDED` → kirim struk ke printer `CASHIER` (dengan fallback ke `MASTER` bila `SLAVE` gagal).
-3. Untuk printer **USB/OS di PC kasir Windows**, tambahkan command Rust di `frontend/src-tauri/src/main.rs` untuk mengirim raw print ke printer terpilih (menggantikan dialog `window.print()`).
+**Opsional tersisa (untuk printer USB lokal tanpa LAN):**
+- Tambahkan command Rust raw-print di `frontend/src-tauri/src/main.rs` untuk mengirim job `QUEUED` bertipe `USB`/`BLUETOOTH` langsung dari PC kasir Windows (menggantikan dialog `window.print()`).
 
 ---
 

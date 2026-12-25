@@ -2,8 +2,10 @@ use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
     services::audit::write_audit,
+    services::printing::{build_test_ticket_escpos, send_escpos_lan},
     AppState,
 };
+pub use crate::services::printing::validate_lan_printer_target;
 use axum::{
     extract::{Path, State},
     routing::{get, post, put},
@@ -13,13 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 use uuid::Uuid;
-
-const ALLOWED_PRINTER_PORTS: &[i32] = &[9100, 9101, 9102];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -47,45 +43,7 @@ pub struct PrinterInput {
     pub is_active: Option<bool>,
 }
 
-/// Strictly validate LAN printer target to prevent SSRF / internal port scanning.
-/// Only literal IP addresses on ESC/POS ports (9100/9101/9102) are permitted;
-/// hostnames, loopback, unspecified, link-local/metadata, and multicast are rejected.
-pub fn validate_lan_printer_target(host: &str, port: i32) -> AppResult<SocketAddr> {
-    if !ALLOWED_PRINTER_PORTS.contains(&port) {
-        return Err(AppError::bad_request(
-            "Port printer LAN hanya diizinkan: 9100, 9101, atau 9102",
-        ));
-    }
-
-    let ip: IpAddr = host.trim().parse().map_err(|_| {
-        AppError::bad_request("Host printer LAN wajib berupa alamat IP valid (bukan hostname)")
-    })?;
-
-    let is_forbidden = match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_unspecified()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unicast_link_local()
-        }
-    };
-
-    if is_forbidden {
-        return Err(AppError::bad_request(
-            "Alamat IP loopback, unspecified, link-local/metadata, atau multicast tidak diizinkan untuk printer LAN",
-        ));
-    }
-
-    Ok(SocketAddr::new(ip, port as u16))
-}
-
+/// Validate printer creation/update fields.
 fn validate_printer_input(req: &PrinterInput) -> AppResult<(String, String, String, String, Option<String>, i32, i32)> {
     let name = req.name.trim().to_string();
     if name.is_empty() || name.len() > 80 {
@@ -349,7 +307,7 @@ async fn test_printer(
     auth.require_permission("settings.manage")?;
     let row = sqlx::query(
         r#"
-        SELECT id, name, role, station_code, connection_type, host, port, fallback_to_master
+        SELECT id, name, role, station_code, connection_type, host, port, paper_width, auto_cut, fallback_to_master
         FROM printers
         WHERE id = $1 AND outlet_id = $2
         "#,
@@ -366,6 +324,8 @@ async fn test_printer(
     let conn: String = row.get("connection_type");
     let host: Option<String> = row.get("host");
     let port: i32 = row.get("port");
+    let paper_width: i32 = row.get("paper_width");
+    let auto_cut: bool = row.get("auto_cut");
     let fallback: bool = row.get("fallback_to_master");
 
     let payload = json!({
@@ -377,13 +337,20 @@ async fn test_printer(
         "tested_by": auth.username,
     });
 
-    // Defense-in-depth: re-validate LAN target before opening any TCP socket.
+    // Defense-in-depth: validate LAN target & send real ESC/POS bytes.
     let (status, last_error): (&str, Option<String>) = if conn == "LAN" {
-        let target = validate_lan_printer_target(host.as_deref().unwrap_or_default(), port)?;
-        match timeout(Duration::from_secs(2), TcpStream::connect(target)).await {
-            Ok(Ok(_stream)) => ("SENT", None),
-            Ok(Err(e)) => ("FAILED", Some(format!("TCP gagal ke {target}: {e}"))),
-            Err(_) => ("FAILED", Some(format!("TCP timeout (2s) ke {target}"))),
+        let _ = validate_lan_printer_target(host.as_deref().unwrap_or_default(), port)?;
+        let bytes = build_test_ticket_escpos(
+            paper_width,
+            &name,
+            &role,
+            &station,
+            &auth.username,
+            auto_cut,
+        );
+        match send_escpos_lan(host.as_deref().unwrap_or_default(), port, &bytes).await {
+            Ok(()) => ("SENT", None),
+            Err(err) => ("FAILED", Some(err)),
         }
     } else {
         ("QUEUED", None)
@@ -405,11 +372,11 @@ async fn test_printer(
             let m_id: Uuid = m.get("id");
             let m_name: String = m.get("name");
             final_status = "FALLBACK_MASTER".to_string();
-            let fb_id: Uuid = sqlx::query_scalar(
+            let fallback_id: Uuid = sqlx::query_scalar(
                 r#"
                 INSERT INTO print_jobs
                     (outlet_id, printer_id, target_role, station_code, job_type, payload, status, last_error, processed_at)
-                VALUES ($1, $2, 'MASTER', $3, 'TEST', $4, 'QUEUED', $5, NOW())
+                VALUES ($1, $2, 'MASTER', $3, 'TEST', $4, 'QUEUED', $5, NULL)
                 RETURNING id
                 "#,
             )
@@ -418,6 +385,10 @@ async fn test_printer(
             .bind(&station)
             .bind(json!({
                 "title": "FALLBACK TEST PRINT — Reverside POS",
+                "printer_name": m_name,
+                "role": "MASTER",
+                "station": station,
+                "tested_by": auth.username,
                 "origin_slave": name,
                 "origin_station": station,
                 "routed_to_master": m_name,
@@ -425,7 +396,7 @@ async fn test_printer(
             .bind(last_error.as_deref())
             .fetch_one(&state.pool)
             .await?;
-            fallback_job_id = Some(fb_id);
+            fallback_job_id = Some(fallback_id);
             fallback_master_name = Some(m_name);
         }
     }

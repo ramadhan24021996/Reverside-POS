@@ -7,6 +7,7 @@ use crate::services::{
     inventory::consume_recipes_for_order_tx,
     loyalty::earn_points_for_order_tx,
     pricing::{load_outlet_settings_tx, recalculate_order_totals_tx},
+    printing::enqueue_print_job_tx,
 };
 use chrono::Utc;
 use rust_decimal::Decimal;
@@ -87,6 +88,15 @@ pub async fn submit_order_and_route_tx(
             .push((item_id, name, qty, notes));
     }
 
+    let table_code: Option<String> = if let Some(tid) = table_id {
+        sqlx::query_scalar("SELECT table_code FROM dining_tables WHERE id = $1")
+            .bind(tid)
+            .fetch_optional(&mut **tx)
+            .await?
+    } else {
+        None
+    };
+
     let mut tickets_created = Vec::new();
     for (station_code, items) in grouped {
         let ticket_number = format!(
@@ -109,6 +119,7 @@ pub async fn submit_order_and_route_tx(
         .fetch_one(&mut **tx)
         .await?;
 
+        let mut ticket_items_json = Vec::new();
         for (item_id, name, qty, notes) in items {
             let mod_names: Vec<String> = sqlx::query_scalar(
                 "SELECT option_name_snapshot FROM order_item_modifiers WHERE order_item_id = $1 ORDER BY id",
@@ -136,10 +147,17 @@ pub async fn submit_order_and_route_tx(
             .bind(&station_code)
             .bind(&name)
             .bind(qty)
-            .bind(modifiers_text)
-            .bind(notes)
+            .bind(&modifiers_text)
+            .bind(&notes)
             .fetch_one(&mut **tx)
             .await?;
+
+            ticket_items_json.push(json!({
+                "name": name,
+                "quantity": qty,
+                "modifiers": modifiers_text,
+                "notes": notes,
+            }));
 
             sqlx::query(
                 "INSERT INTO preparation_status_history (preparation_item_id, from_status, to_status, changed_by) VALUES ($1, NULL, 'QUEUED', $2)",
@@ -154,6 +172,22 @@ pub async fn submit_order_and_route_tx(
                 .execute(&mut **tx)
                 .await?;
         }
+
+        let _ = enqueue_print_job_tx(
+            tx,
+            outlet_id,
+            &station_code,
+            "TICKET",
+            json!({
+                "station_code": station_code,
+                "ticket_number": ticket_number,
+                "order_number": order_number,
+                "order_type": order_type,
+                "table_code": table_code,
+                "items": ticket_items_json,
+            }),
+        )
+        .await?;
 
         tickets_created.push((station_code, ticket_number));
     }
@@ -562,6 +596,20 @@ pub async fn finalize_verified_payment_tx(
         .bind(rid)
         .bind(actor_id)
         .execute(&mut **tx)
+        .await?;
+
+        let _ = enqueue_print_job_tx(
+            tx,
+            outlet_id,
+            "CASHIER",
+            "RECEIPT",
+            json!({
+                "receipt_id": rid,
+                "receipt_number": receipt_number,
+                "order_number": order_number,
+                "snapshot": snapshot,
+            }),
+        )
         .await?;
 
         (rid, receipt_number)
