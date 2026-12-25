@@ -16,7 +16,9 @@ use uuid::Uuid;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/dining-areas", get(list_areas).post(create_area))
+        .route("/dining-areas/:id", patch(update_area).delete(delete_area))
         .route("/tables", get(list_tables).post(create_table))
+        .route("/tables/:id", patch(update_table).delete(delete_table))
         .route("/tables/:id/status", patch(update_table_status))
         .route("/tables/transfer", post(transfer_table))
 }
@@ -67,6 +69,148 @@ async fn create_area(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateAreaReq {
+    pub name: Option<String>,
+    pub sort_order: Option<i32>,
+}
+
+async fn update_area(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateAreaReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("table.manage")?;
+    if let Some(ref n) = req.name {
+        if n.trim().is_empty() {
+            return Err(AppError::bad_request("Nama area tidak boleh kosong"));
+        }
+    }
+    let res = sqlx::query(
+        r#"
+        UPDATE dining_areas
+        SET name = COALESCE($3, name),
+            sort_order = COALESCE($4, sort_order)
+        WHERE id = $1 AND outlet_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .bind(req.name.as_deref().map(str::trim))
+    .bind(req.sort_order)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Area meja tidak ditemukan"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_area(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("table.manage")?;
+    let used: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM dining_tables WHERE area_id = $1 AND outlet_id = $2 AND is_active = TRUE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if used > 0 {
+        return Err(AppError::conflict(
+            "Area masih memiliki meja aktif. Pindahkan atau hapus meja terlebih dahulu.",
+        ));
+    }
+    let res = sqlx::query("DELETE FROM dining_areas WHERE id = $1 AND outlet_id = $2")
+        .bind(id)
+        .bind(auth.outlet_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| AppError::conflict("Area tidak dapat dihapus karena masih dirujuk data lama"))?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Area meja tidak ditemukan"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateTableReq {
+    pub area_id: Option<Uuid>,
+    pub table_code: Option<String>,
+    pub capacity: Option<i32>,
+}
+
+async fn update_table(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateTableReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("table.manage")?;
+    if let Some(c) = req.capacity {
+        if c < 1 {
+            return Err(AppError::bad_request("Kapasitas meja minimal 1"));
+        }
+    }
+    let res = sqlx::query(
+        r#"
+        UPDATE dining_tables
+        SET area_id = COALESCE($3, area_id),
+            table_code = COALESCE($4, table_code),
+            capacity = COALESCE($5, capacity),
+            updated_at = NOW()
+        WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE
+        "#,
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .bind(req.area_id)
+    .bind(req.table_code.as_deref().map(|s| s.trim().to_uppercase()))
+    .bind(req.capacity)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| AppError::conflict("Kode meja sudah digunakan atau area tidak valid"))?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Meja tidak ditemukan"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_table(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("table.manage")?;
+    let active_order: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT active_order_id FROM dining_tables WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(ord_opt) = active_order else {
+        return Err(AppError::not_found("Meja tidak ditemukan"));
+    };
+    if ord_opt.is_some() {
+        return Err(AppError::conflict(
+            "Meja sedang memiliki order aktif. Pindahkan atau selesaikan order terlebih dahulu.",
+        ));
+    }
+    sqlx::query(
+        "UPDATE dining_tables SET is_active = FALSE, updated_at = NOW() WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_tables(

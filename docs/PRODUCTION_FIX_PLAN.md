@@ -142,12 +142,12 @@ Saat ini `backend/src/routes/integrations.rs` masih mengunci `sandbox_mode: fals
 
 ---
 
-### Tahap 7 — Kelengkapan Fitur Operasional Lanjutan (Opsional)
+### Tahap 7 — Kelengkapan Fitur Operasional Harian (Selesai)
 
-- Form **Edit & Hapus** untuk Kategori, Area, Meja, Bahan Baku, dan Supplier (saat ini sudah tersedia untuk Edit Produk Menu, Ubah Role User, dan Reset Password).
-- Form manajemen **Modifier Group / Option** (ukuran, level gula, topping).
-- Tombol **Tambah Item / Batal Item satuan** & **Redeem Poin** pada order berjalan di `OrdersPage.tsx`.
-- Form **Adjust Poin Member** (`POST /members/:id/adjust`) di `CustomersMembersPage.tsx`.
+- **Edit & Hapus Master Data:** Kategori, Produk, Area Meja, Meja, Bahan Baku, dan Supplier (seluruhnya dilengkapi proteksi relasi/soft-delete agar riwayat transaksi tetap utuh).
+- **Modifier Group & Option:** buat/hapus grup modifier beserta opsi & tambahan harga di `CatalogPage.tsx`, dan pasangkan ke menu (`PUT /products/:id/modifiers`).
+- **Aksi Order Berjalan (`OrdersPage.tsx`):** tambah item satuan, kirim item `PENDING` ke dapur/bar, batalkan item satuan dengan alasan wajib, dan tukar poin member (`POST /orders/:id/redeem-points`).
+- **Adjust Poin Member (`CustomersMembersPage.tsx`):** form penyesuaian saldo poin manual (`POST /members/:id/adjust`) dengan alasan wajib & refresh buku besar otomatis.
 
 ---
 

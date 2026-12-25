@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner, StockLevelIndicator } from '../molecules';
 import { apiFetch } from '../../lib/api';
@@ -27,6 +27,10 @@ export const InventoryPage: React.FC = () => {
   const [ingMinStock, setIngMinStock] = useState('0');
   const [ingCost, setIngCost] = useState('0');
   const [ingOpeningQty, setIngOpeningQty] = useState('0');
+  const [editIng, setEditIng] = useState<IngredientRecord | null>(null);
+  const [editIngName, setEditIngName] = useState('');
+  const [editIngMin, setEditIngMin] = useState('0');
+  const [editIngCost, setEditIngCost] = useState('0');
 
   const [movIng, setMovIng] = useState('');
   const [movType, setMovType] = useState('ADJUSTMENT_IN');
@@ -85,6 +89,36 @@ export const InventoryPage: React.FC = () => {
       setIngOpeningQty('0');
       if (res?.id) setMovIng(res.id);
       setNotice({ type: 'success', message: 'Bahan baku baru ditambahkan.' });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleSaveEditIngredient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editIng) return;
+    try {
+      await apiFetch(`/inventory/ingredients/${editIng.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editIngName.trim(),
+          min_stock: editIngMin || '0',
+          cost_per_unit: editIngCost || '0',
+        }),
+      });
+      setNotice({ type: 'success', message: `Bahan "${editIngName.trim()}" diperbarui.` });
+      setEditIng(null);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleDeleteIngredient = async (i: IngredientRecord) => {
+    try {
+      await apiFetch(`/inventory/ingredients/${i.id}`, { method: 'DELETE' });
+      setNotice({ type: 'success', message: `Bahan "${i.name}" dinonaktifkan/dihapus.` });
       load();
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
@@ -215,11 +249,12 @@ export const InventoryPage: React.FC = () => {
                   <th className="px-4 py-3 text-right">Min. Stok</th>
                   <th className="px-4 py-3 text-right">Harga/Unit</th>
                   <th className="px-4 py-3 text-right">Valuasi</th>
+                  {hasPermission('inventory.manage') && <th className="px-4 py-3 text-right">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
                 {ingredients.length === 0 ? (
-                  <tr><td colSpan={6} className="px-4 py-6 text-center text-xs text-stone-400">Belum ada bahan baku. Tambahkan bahan di atas.</td></tr>
+                  <tr><td colSpan={7} className="px-4 py-6 text-center text-xs text-stone-400">Belum ada bahan baku. Tambahkan bahan di atas.</td></tr>
                 ) : ingredients.map((i) => (
                   <tr key={i.id}>
                     <td className="px-4 py-3 font-mono text-xs">{i.sku}</td>
@@ -228,6 +263,25 @@ export const InventoryPage: React.FC = () => {
                     <td className="px-4 py-3 text-right text-stone-600">{parseFloat(i.min_stock).toLocaleString('id-ID')} {i.unit_code}</td>
                     <td className="px-4 py-3 text-right"><CurrencyText value={i.cost_per_unit} /></td>
                     <td className="px-4 py-3 text-right font-semibold"><CurrencyText value={i.valuation} /></td>
+                    {hasPermission('inventory.manage') && (
+                      <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setEditIng(i);
+                            setEditIngName(i.name);
+                            setEditIngMin(i.min_stock);
+                            setEditIngCost(i.cost_per_unit);
+                          }}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => handleDeleteIngredient(i)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -295,6 +349,32 @@ export const InventoryPage: React.FC = () => {
             <Button onClick={handleSaveOpname}>Simpan Penyesuaian Opname</Button>
           </div>
         </Card>
+      )}
+
+      {editIng && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEditIngredient} className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-stone-900">Edit Bahan Baku</h3>
+              <p className="text-xs font-mono text-stone-500">{editIng.sku} ({editIng.unit_code})</p>
+            </div>
+            <FormField label="Nama Bahan">
+              <TextInput value={editIngName} onChange={(e) => setEditIngName(e.target.value)} required />
+            </FormField>
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label="Min. Stok">
+                <NumberInput step="0.01" min="0" value={editIngMin} onChange={(e) => setEditIngMin(e.target.value)} required />
+              </FormField>
+              <FormField label="Harga/Unit (IDR)">
+                <NumberInput step="0.01" min="0" value={editIngCost} onChange={(e) => setEditIngCost(e.target.value)} required />
+              </FormField>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setEditIng(null)}>Batal</Button>
+              <Button type="submit">Simpan</Button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

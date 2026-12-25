@@ -6,7 +6,7 @@ use crate::services::{
 };
 use crate::AppState;
 use axum::{
-    extract::State,
+    extract::{Path, State},
     routing::get,
     Json, Router,
 };
@@ -22,10 +22,18 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/inventory/units", get(list_units))
         .route("/inventory/ingredients", get(list_ingredients).post(create_ingredient))
+        .route(
+            "/inventory/ingredients/:id",
+            axum::routing::patch(update_ingredient).delete(delete_ingredient),
+        )
         .route("/inventory/movements", get(list_movements).post(create_manual_movement))
         .route("/inventory/opname", get(list_opnames).post(create_opname))
         .route("/recipes", get(list_recipes).post(save_recipe_version))
         .route("/suppliers", get(list_suppliers).post(create_supplier))
+        .route(
+            "/suppliers/:id",
+            axum::routing::patch(update_supplier).delete(delete_supplier),
+        )
         .route("/purchase-receipts", get(list_purchase_receipts).post(create_purchase_receipt))
         .route("/inventory/low-stock", get(list_low_stock))
 }
@@ -194,6 +202,93 @@ async fn create_ingredient(
 
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateIngredientReq {
+    pub name: Option<String>,
+    pub min_stock: Option<Decimal>,
+    pub cost_per_unit: Option<Decimal>,
+}
+
+async fn update_ingredient(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateIngredientReq>,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("inventory.manage")?;
+    if let Some(ref n) = req.name {
+        if n.trim().is_empty() {
+            return Err(AppError::bad_request("Nama bahan tidak boleh kosong"));
+        }
+    }
+    let res = sqlx::query(
+        r#"
+        UPDATE ingredients
+        SET name = COALESCE($3, name),
+            min_stock = COALESCE($4, min_stock),
+            cost_per_unit = COALESCE($5, cost_per_unit),
+            updated_at = NOW()
+        WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE
+        "#,
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .bind(req.name.as_deref().map(str::trim))
+    .bind(req.min_stock)
+    .bind(req.cost_per_unit)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Bahan baku tidak ditemukan"));
+    }
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "ingredient.update",
+        "INGREDIENT",
+        Some(&id.to_string()),
+        "SUCCESS",
+        None,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_ingredient(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("inventory.manage")?;
+    let res = sqlx::query(
+        "UPDATE ingredients SET is_active = FALSE, updated_at = NOW() WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Bahan baku tidak ditemukan"));
+    }
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "ingredient.delete",
+        "INGREDIENT",
+        Some(&id.to_string()),
+        "SUCCESS",
+        Some("Soft delete bahan baku"),
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_movements(
@@ -624,7 +719,7 @@ async fn list_suppliers(
 ) -> AppResult<Json<Vec<Value>>> {
     auth.require_permission("inventory.view")?;
     let rows = sqlx::query(
-        "SELECT id, name, contact_name, phone, email, address, is_active FROM suppliers WHERE outlet_id = $1 ORDER BY name",
+        "SELECT id, name, contact_name, phone, email, address, is_active FROM suppliers WHERE outlet_id = $1 AND is_active = TRUE ORDER BY name",
     )
     .bind(auth.outlet_id)
     .fetch_all(&state.pool)
@@ -674,6 +769,72 @@ async fn create_supplier(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSupplierReq {
+    pub name: Option<String>,
+    pub contact_name: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub address: Option<String>,
+}
+
+async fn update_supplier(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateSupplierReq>,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("inventory.manage")?;
+    if let Some(ref n) = req.name {
+        if n.trim().is_empty() {
+            return Err(AppError::bad_request("Nama supplier tidak boleh kosong"));
+        }
+    }
+    let res = sqlx::query(
+        r#"
+        UPDATE suppliers
+        SET name = COALESCE($3, name),
+            contact_name = COALESCE($4, contact_name),
+            phone = COALESCE($5, phone),
+            email = COALESCE($6, email),
+            address = COALESCE($7, address)
+        WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE
+        "#,
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .bind(req.name.as_deref().map(str::trim))
+    .bind(req.contact_name.as_deref())
+    .bind(req.phone.as_deref())
+    .bind(req.email.as_deref())
+    .bind(req.address.as_deref())
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Supplier tidak ditemukan"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_supplier(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("inventory.manage")?;
+    let res = sqlx::query(
+        "UPDATE suppliers SET is_active = FALSE WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Supplier tidak ditemukan"));
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_purchase_receipts(

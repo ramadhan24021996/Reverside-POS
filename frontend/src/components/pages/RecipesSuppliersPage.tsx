@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, Pencil } from 'lucide-react';
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { apiFetch } from '../../lib/api';
@@ -238,6 +238,11 @@ export const SuppliersPage: React.FC = () => {
   const [newSupContact, setNewSupContact] = useState('');
   const [newSupPhone, setNewSupPhone] = useState('');
   const [newSupAddress, setNewSupAddress] = useState('');
+  const [editSup, setEditSup] = useState<any | null>(null);
+  const [editSupName, setEditSupName] = useState('');
+  const [editSupContact, setEditSupContact] = useState('');
+  const [editSupPhone, setEditSupPhone] = useState('');
+  const [editSupAddress, setEditSupAddress] = useState('');
 
   const [supId, setSupId] = useState('');
   const [ingId, setIngId] = useState('');
@@ -290,6 +295,38 @@ export const SuppliersPage: React.FC = () => {
       load();
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message || 'Gagal menambahkan supplier.' });
+    }
+  };
+
+  const handleSaveEditSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editSup) return;
+    try {
+      await apiFetch(`/suppliers/${editSup.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editSupName.trim(),
+          contact_name: editSupContact.trim() || null,
+          phone: editSupPhone.trim() || null,
+          address: editSupAddress.trim() || null,
+        }),
+      });
+      setNotice({ type: 'success', message: `Supplier "${editSupName.trim()}" diperbarui.` });
+      setEditSup(null);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memperbarui supplier.' });
+    }
+  };
+
+  const handleDeleteSupplier = async (s: any) => {
+    try {
+      await apiFetch(`/suppliers/${s.id}`, { method: 'DELETE' });
+      setNotice({ type: 'success', message: `Supplier "${s.name}" dinonaktifkan/dihapus.` });
+      if (supId === s.id) setSupId('');
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal menghapus supplier.' });
     }
   };
 
@@ -389,6 +426,26 @@ export const SuppliersPage: React.FC = () => {
                         {[s.contact_name, s.phone, s.address].filter(Boolean).join(' · ') || '-'}
                       </p>
                     </td>
+                    {hasPermission('inventory.manage') && (
+                      <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setEditSup(s);
+                            setEditSupName(s.name || '');
+                            setEditSupContact(s.contact_name || '');
+                            setEditSupPhone(s.phone || '');
+                            setEditSupAddress(s.address || '');
+                          }}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => handleDeleteSupplier(s)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -416,6 +473,30 @@ export const SuppliersPage: React.FC = () => {
           </table>
         </Card>
       </div>
+
+      {editSup && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEditSupplier} className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <h3 className="text-base font-bold text-stone-900">Edit Supplier</h3>
+            <FormField label="Nama Supplier">
+              <TextInput value={editSupName} onChange={(e) => setEditSupName(e.target.value)} required />
+            </FormField>
+            <FormField label="Nama Kontak">
+              <TextInput value={editSupContact} onChange={(e) => setEditSupContact(e.target.value)} />
+            </FormField>
+            <FormField label="No. Telepon">
+              <TextInput value={editSupPhone} onChange={(e) => setEditSupPhone(e.target.value)} />
+            </FormField>
+            <FormField label="Alamat">
+              <TextInput value={editSupAddress} onChange={(e) => setEditSupAddress(e.target.value)} />
+            </FormField>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setEditSup(null)}>Batal</Button>
+              <Button type="submit">Simpan</Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

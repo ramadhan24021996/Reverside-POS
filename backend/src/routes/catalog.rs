@@ -4,7 +4,7 @@ use crate::services::audit::write_audit;
 use crate::AppState;
 use axum::{
     extract::{Path, State},
-    routing::{get, patch},
+    routing::{get, patch, put},
     Json, Router,
 };
 use rust_decimal::Decimal;
@@ -17,9 +17,21 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/stations", get(list_stations))
         .route("/categories", get(list_categories).post(create_category))
+        .route(
+            "/categories/:id",
+            patch(update_category).delete(delete_category),
+        )
         .route("/products", get(list_products).post(create_product))
-        .route("/products/:id", patch(update_product))
+        .route(
+            "/products/:id",
+            patch(update_product).delete(delete_product),
+        )
+        .route("/products/:id/modifiers", put(assign_product_modifiers))
         .route("/modifiers", get(list_modifier_groups).post(create_modifier_group))
+        .route(
+            "/modifiers/:id",
+            axum::routing::delete(delete_modifier_group),
+        )
 }
 
 async fn list_stations(
@@ -90,6 +102,106 @@ async fn create_category(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateCategoryReq {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub sort_order: Option<i32>,
+    pub is_active: Option<bool>,
+}
+
+async fn update_category(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateCategoryReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("catalog.manage")?;
+    if let Some(ref n) = req.name {
+        if n.trim().is_empty() {
+            return Err(AppError::bad_request("Nama kategori tidak boleh kosong"));
+        }
+    }
+    let res = sqlx::query(
+        r#"
+        UPDATE categories
+        SET name = COALESCE($3, name),
+            description = COALESCE($4, description),
+            sort_order = COALESCE($5, sort_order),
+            is_active = COALESCE($6, is_active),
+            updated_at = NOW()
+        WHERE id = $1 AND outlet_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .bind(req.name.as_deref().map(str::trim))
+    .bind(req.description.as_deref())
+    .bind(req.sort_order)
+    .bind(req.is_active)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Kategori tidak ditemukan"));
+    }
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "category.update",
+        "CATEGORY",
+        Some(&id.to_string()),
+        "SUCCESS",
+        None,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_category(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("catalog.manage")?;
+    let used: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM products WHERE category_id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if used > 0 {
+        return Err(AppError::conflict(
+            "Kategori masih digunakan oleh produk menu. Pindahkan/hapus produk terlebih dahulu.",
+        ));
+    }
+    let res = sqlx::query("DELETE FROM categories WHERE id = $1 AND outlet_id = $2")
+        .bind(id)
+        .bind(auth.outlet_id)
+        .execute(&state.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Kategori tidak ditemukan"));
+    }
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "category.delete",
+        "CATEGORY",
+        Some(&id.to_string()),
+        "SUCCESS",
+        None,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_products(
@@ -303,6 +415,87 @@ async fn update_product(
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn delete_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("catalog.manage")?;
+    let res = sqlx::query(
+        "UPDATE products SET is_active = FALSE, is_available = FALSE, updated_at = NOW() WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Produk tidak ditemukan"));
+    }
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "product.delete",
+        "PRODUCT",
+        Some(&id.to_string()),
+        "SUCCESS",
+        Some("Soft delete produk"),
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct AssignModifiersReq {
+    pub modifier_group_ids: Vec<Uuid>,
+}
+
+async fn assign_product_modifiers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<AssignModifiersReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("catalog.manage")?;
+    let mut tx = state.pool.begin().await?;
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM products WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
+        return Err(AppError::not_found("Produk tidak ditemukan"));
+    }
+    sqlx::query("DELETE FROM product_modifier_groups WHERE product_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    for gid in &req.modifier_group_ids {
+        let valid_group: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM modifier_groups WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE",
+        )
+        .bind(gid)
+        .bind(auth.outlet_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if valid_group.is_some() {
+            sqlx::query(
+                "INSERT INTO product_modifier_groups (product_id, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(gid)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn list_modifier_groups(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -384,4 +577,27 @@ async fn create_modifier_group(
     }
     tx.commit().await?;
     Ok(Json(json!({ "id": gid })))
+}
+
+async fn delete_modifier_group(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_permission("catalog.manage")?;
+    let res = sqlx::query(
+        "UPDATE modifier_groups SET is_active = FALSE WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .execute(&state.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("Grup modifier tidak ditemukan"));
+    }
+    sqlx::query("DELETE FROM product_modifier_groups WHERE group_id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
 }

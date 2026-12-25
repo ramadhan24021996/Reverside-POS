@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Badge, Button, Card, Checkbox, Spinner, TextInput } from '../atoms';
+import { Badge, Button, Card, Checkbox, NumberInput, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { apiFetch } from '../../lib/api';
 import { formatDateTime } from '../../lib/format';
@@ -89,27 +89,66 @@ export const CustomersPage: React.FC = () => {
 };
 
 export const MembersPage: React.FC = () => {
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission('customer.manage');
   const [members, setMembers] = useState<any[]>([]);
   const [ledger, setLedger] = useState<any[]>([]);
   const [selected, setSelected] = useState<any | null>(null);
+  const [adjustDelta, setAdjustDelta] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const loadMembers = useCallback(async () => {
+    try {
+      const list = await apiFetch<any[]>('/members');
+      setMembers(list);
+      setSelected((prev: any) => (prev ? list.find((m) => m.id === prev.id) || prev : null));
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memuat daftar member.' });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    apiFetch<any[]>('/members')
-      .then(setMembers)
-      .catch((e: any) => setError(e.message || 'Gagal memuat daftar member.'))
-      .finally(() => setLoading(false));
-  }, []);
+    loadMembers();
+  }, [loadMembers]);
 
   const openLedger = async (m: any) => {
     setSelected(m);
-    setError(null);
+    setNotice(null);
     try {
       setLedger(await apiFetch<any[]>(`/members/${m.id}/ledger`));
     } catch (e: any) {
-      setError(e.message || 'Gagal memuat buku besar poin.');
+      setNotice({ type: 'error', message: e.message || 'Gagal memuat buku besar poin.' });
       setLedger([]);
+    }
+  };
+
+  const handleAdjustPoints = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    const delta = parseInt(adjustDelta, 10);
+    if (!delta || delta === 0 || !adjustReason.trim()) {
+      setNotice({ type: 'error', message: 'Masukkan delta poin (bukan 0) dan alasan penyesuaian.' });
+      return;
+    }
+    try {
+      const res = await apiFetch<{ new_balance: number }>(`/members/${selected.id}/adjust`, {
+        method: 'POST',
+        body: JSON.stringify({ points_delta: delta, reason: adjustReason.trim() }),
+      });
+      setAdjustDelta('');
+      setAdjustReason('');
+      setNotice({
+        type: 'success',
+        message: `Saldo poin ${selected.display_name} diperbarui menjadi ${res.new_balance} pts.`,
+      });
+      await loadMembers();
+      setLedger(await apiFetch<any[]>(`/members/${selected.id}/ledger`));
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal menyesuaikan poin.' });
     }
   };
 
@@ -117,13 +156,15 @@ export const MembersPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {error && <NotificationBanner type="error" message={error} onClose={() => setError(null)} />}
+      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <Card className="overflow-x-auto">
         <div className="px-4 py-3 border-b border-stone-200 font-bold text-sm">Daftar Member</div>
         <table className="w-full text-sm">
           <tbody className="divide-y divide-stone-100">
-            {members.map((m) => (
+            {members.length === 0 ? (
+              <tr><td className="px-4 py-6 text-center text-xs text-stone-400">Belum ada member terdaftar.</td></tr>
+            ) : members.map((m) => (
               <tr key={m.id} className="hover:bg-stone-50">
                 <td className="px-4 py-3">
                   <p className="font-semibold">{m.display_name}</p>
@@ -139,13 +180,35 @@ export const MembersPage: React.FC = () => {
         </table>
       </Card>
 
-      <Card className="p-4">
-        <h3 className="text-sm font-bold mb-3">
+      <Card className="p-4 space-y-4">
+        <h3 className="text-sm font-bold">
           {selected ? `Points Ledger — ${selected.display_name} (${selected.member_code})` : 'Pilih member untuk melihat mutasi poin'}
         </h3>
+        {selected && canManage && (
+          <form onSubmit={handleAdjustPoints} className="p-3 rounded-lg bg-stone-50 border border-stone-200 space-y-2">
+            <p className="text-xs font-bold text-stone-700">Adjust Poin Manual (positif = tambah, negatif = kurang)</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <NumberInput
+                placeholder="+50 / -20"
+                value={adjustDelta}
+                onChange={(e) => setAdjustDelta(e.target.value)}
+                required
+              />
+              <TextInput
+                placeholder="Alasan penyesuaian"
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                required
+              />
+              <Button type="submit" size="sm">Simpan Adjust</Button>
+            </div>
+          </form>
+        )}
         {selected && (
           <div className="divide-y divide-stone-100 text-sm">
-            {ledger.map((l) => (
+            {ledger.length === 0 ? (
+              <p className="text-xs text-stone-400 py-4 text-center">Belum ada mutasi poin.</p>
+            ) : ledger.map((l) => (
               <div key={l.id} className="py-2 flex justify-between items-center">
                 <div>
                   <Badge tone={l.points_delta >= 0 ? 'green' : 'red'}>{l.entry_type}</Badge>

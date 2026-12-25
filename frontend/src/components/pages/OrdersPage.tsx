@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Eye, CheckCircle, XCircle, Banknote, QrCode, RefreshCw } from 'lucide-react';
+import { Eye, CheckCircle, XCircle, Banknote, QrCode, RefreshCw, Plus, Send, Award } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput, statusTone } from '../atoms';
 import { FormField, NotificationBanner, PriceBreakdown } from '../molecules';
@@ -9,7 +9,7 @@ import { PageToolbar } from '../templates';
 import { apiFetch } from '../../lib/api';
 import { formatDateTime, newIdempotencyKey } from '../../lib/format';
 import { useAuth } from '../../hooks/useAuth';
-import type { OrderDetail, OrderSummary, ReceiptRecord } from '../../types';
+import type { OrderDetail, OrderSummary, Product, ReceiptRecord } from '../../types';
 
 export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal }) => {
   const { hasPermission } = useAuth();
@@ -28,6 +28,14 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
   const [discountVal, setDiscountVal] = useState('');
   const [discountReason, setDiscountReason] = useState('');
   const [cancelReason, setCancelReason] = useState('');
+  const [itemCancelReason, setItemCancelReason] = useState('');
+  const [products, setProducts] = useState<Product[]>([]);
+  const [addProdId, setAddProdId] = useState('');
+  const [addQty, setAddQty] = useState('1');
+  const [addNotes, setAddNotes] = useState('');
+  const [members, setMembers] = useState<any[]>([]);
+  const [redeemMemberId, setRedeemMemberId] = useState('');
+  const [redeemPts, setRedeemPts] = useState('');
   const [receipt, setReceipt] = useState<ReceiptRecord | null>(null);
 
   const load = useCallback(async () => {
@@ -55,6 +63,28 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
       setDiscountVal('');
       setDiscountReason('');
       setCancelReason('');
+      setItemCancelReason('');
+      setAddQty('1');
+      setAddNotes('');
+      setRedeemPts('');
+      setRedeemMemberId(d.member_id || '');
+      if (hasPermission('order.create') && hasPermission('catalog.view') && products.length === 0) {
+        apiFetch<Product[]>('/products')
+          .then((list) => {
+            const avail = list.filter((p) => p.is_available);
+            setProducts(avail);
+            if (avail[0]) setAddProdId((prev) => prev || avail[0].id);
+          })
+          .catch(() => {});
+      }
+      if (hasPermission('customer.manage') && hasPermission('customer.view') && members.length === 0) {
+        apiFetch<any[]>('/members')
+          .then((mList) => {
+            setMembers(mList);
+            if (!d.member_id && mList[0]) setRedeemMemberId((prev) => prev || mList[0].id);
+          })
+          .catch(() => {});
+      }
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
     }
@@ -242,6 +272,87 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
     }
   };
 
+  const handleAddOrderItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail || !addProdId) return;
+    try {
+      await apiFetch(`/orders/${detail.id}/items`, {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: addProdId,
+          quantity: parseInt(addQty, 10) || 1,
+          notes: addNotes.trim() || null,
+        }),
+      });
+      setAddQty('1');
+      setAddNotes('');
+      setNotice({ type: 'success', message: 'Item ditambahkan (status PENDING). Klik Kirim Item Baru untuk meneruskan ke dapur/bar.' });
+      openDetail(detail.id);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleSubmitPendingItems = async () => {
+    if (!detail) return;
+    try {
+      await apiFetch(`/orders/${detail.id}/submit`, { method: 'POST' });
+      setNotice({ type: 'success', message: 'Item baru dikirim ke dapur/bar.' });
+      openDetail(detail.id);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleCancelItem = async (itemId: string) => {
+    if (!detail) return;
+    const reason = itemCancelReason.trim();
+    if (!reason) {
+      setNotice({ type: 'error', message: 'Isi alasan pembatalan item terlebih dahulu.' });
+      return;
+    }
+    try {
+      await apiFetch(`/orders/${detail.id}/items/${itemId}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      setItemCancelReason('');
+      setNotice({ type: 'warning', message: 'Item order dibatalkan.' });
+      openDetail(detail.id);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleRedeemPoints = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail) return;
+    const mid = redeemMemberId || detail.member_id || '';
+    const pts = parseInt(redeemPts, 10) || 0;
+    if (!mid || pts <= 0) {
+      setNotice({ type: 'error', message: 'Pilih member dan masukkan jumlah poin lebih dari 0.' });
+      return;
+    }
+    try {
+      const res = await apiFetch<{ loyalty_discount: string }>(`/orders/${detail.id}/redeem-points`, {
+        method: 'POST',
+        body: JSON.stringify({ member_id: mid, points: pts }),
+      });
+      setRedeemPts('');
+      setNotice({
+        type: 'success',
+        message: `${pts} poin ditukar menjadi diskon Rp ${parseFloat(res.loyalty_discount).toLocaleString('id-ID')}.`,
+      });
+      openDetail(detail.id);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
   if (loading) return <Spinner />;
 
   return (
@@ -325,9 +436,9 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
 
             <div className="divide-y divide-stone-100 border border-stone-200 rounded-lg">
               {detail.items.map((it) => (
-                <div key={it.id} className="p-3 flex items-start justify-between text-sm">
+                <div key={it.id} className="p-3 flex items-start justify-between gap-2 text-sm">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold">{it.quantity}× {it.product_name}</span>
                       <Badge tone={it.station_code === 'BAR' ? 'amber' : 'blue'}>{it.station_code}</Badge>
                       <Badge tone={statusTone(it.status)}>{it.status}</Badge>
@@ -337,10 +448,74 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
                     )}
                     {it.notes && <p className="text-xs italic text-amber-700">{it.notes}</p>}
                   </div>
-                  <CurrencyText value={it.line_total} className="font-semibold" />
+                  <div className="flex items-center gap-2">
+                    <CurrencyText value={it.line_total} className="font-semibold" />
+                    {hasPermission('order.cancel') &&
+                      it.status !== 'CANCELLED' &&
+                      detail.status !== 'CANCELLED' &&
+                      detail.payment_status !== 'PAID' && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Batalkan item ini (isi alasan di bawah)"
+                          onClick={() => handleCancelItem(it.id)}
+                        >
+                          <XCircle className="w-4 h-4 text-red-500" />
+                        </Button>
+                      )}
+                  </div>
                 </div>
               ))}
             </div>
+
+            {detail.payment_status !== 'PAID' &&
+              detail.status !== 'CANCELLED' &&
+              detail.status !== 'COMPLETED' &&
+              hasPermission('order.cancel') && (
+                <TextInput
+                  placeholder="Alasan batal item satuan (isi sebelum klik ikon × pada item)"
+                  value={itemCancelReason}
+                  onChange={(e) => setItemCancelReason(e.target.value)}
+                />
+              )}
+
+            {detail.items.some((it) => it.status === 'PENDING') &&
+              detail.status !== 'CANCELLED' &&
+              hasPermission('order.create') && (
+                <Button size="sm" variant="primary" onClick={handleSubmitPendingItems}>
+                  <Send className="w-4 h-4" /> Kirim Item Baru ke Dapur/Bar
+                </Button>
+              )}
+
+            {detail.payment_status !== 'PAID' &&
+              detail.status !== 'CANCELLED' &&
+              detail.status !== 'COMPLETED' &&
+              hasPermission('order.create') &&
+              products.length > 0 && (
+                <Card className="p-3 bg-stone-50">
+                  <p className="text-xs font-bold text-stone-700 mb-2">Tambah Item ke Order</p>
+                  <form onSubmit={handleAddOrderItem} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-5">
+                      <Select value={addProdId} onChange={(e) => setAddProdId(e.target.value)}>
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} (Rp {parseFloat(p.price).toLocaleString('id-ID')})
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <NumberInput min="1" max="999" value={addQty} onChange={(e) => setAddQty(e.target.value)} required />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <TextInput placeholder="Catatan" value={addNotes} onChange={(e) => setAddNotes(e.target.value)} />
+                    </div>
+                    <Button type="submit" size="sm" className="sm:col-span-2">
+                      <Plus className="w-4 h-4" /> Add
+                    </Button>
+                  </form>
+                </Card>
+              )}
 
             <PriceBreakdown
               subtotal={parseFloat(detail.subtotal)}
@@ -452,26 +627,48 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
               </Card>
             )}
 
-            {/* Discount & Cancel */}
+            {/* Discount, Redeem Points & Cancel */}
             {detail.payment_status !== 'PAID' && detail.status !== 'CANCELLED' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-stone-200">
-                {hasPermission('order.discount') && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-bold text-stone-700">Diskon Order</p>
-                    <NumberInput placeholder="Nominal diskon (IDR)" value={discountVal} onChange={(e) => setDiscountVal(e.target.value)} />
-                    <TextInput placeholder="Alasan diskon" value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} />
-                    <Button size="sm" variant="secondary" onClick={handleApplyDiscount}>Terapkan Diskon</Button>
-                  </div>
+              <div className="space-y-3 pt-2 border-t border-stone-200">
+                {hasPermission('customer.manage') && (members.length > 0 || detail.member_id) && (
+                  <form onSubmit={handleRedeemPoints} className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-2">
+                    <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                      <Award className="w-3.5 h-3.5" /> Tukar Poin Member (Redeem)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <Select value={redeemMemberId} onChange={(e) => setRedeemMemberId(e.target.value)} required>
+                        <option value="">— Pilih member —</option>
+                        {members.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.display_name} ({m.points_balance} pts)
+                          </option>
+                        ))}
+                      </Select>
+                      <NumberInput min="1" placeholder="Jumlah poin" value={redeemPts} onChange={(e) => setRedeemPts(e.target.value)} required />
+                      <Button type="submit" size="sm" variant="primary">Tukar Poin</Button>
+                    </div>
+                  </form>
                 )}
-                {hasPermission('order.cancel') && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-bold text-red-700">Batalkan Order</p>
-                    <TextInput placeholder="Alasan pembatalan (wajib)" value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} />
-                    <Button size="sm" variant="danger" onClick={handleCancelOrder}>
-                      <XCircle className="w-4 h-4" /> Batalkan Order
-                    </Button>
-                  </div>
-                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {hasPermission('order.discount') && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold text-stone-700">Diskon Order</p>
+                      <NumberInput placeholder="Nominal diskon (IDR)" value={discountVal} onChange={(e) => setDiscountVal(e.target.value)} />
+                      <TextInput placeholder="Alasan diskon" value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} />
+                      <Button size="sm" variant="secondary" onClick={handleApplyDiscount}>Terapkan Diskon</Button>
+                    </div>
+                  )}
+                  {hasPermission('order.cancel') && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold text-red-700">Batalkan Order</p>
+                      <TextInput placeholder="Alasan pembatalan (wajib)" value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} />
+                      <Button size="sm" variant="danger" onClick={handleCancelOrder}>
+                        <XCircle className="w-4 h-4" /> Batalkan Order
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
