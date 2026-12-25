@@ -192,11 +192,19 @@ async fn flag_item_issue(
     Path(id): Path<Uuid>,
     Json(req): Json<FlagIssueReq>,
 ) -> AppResult<Json<Value>> {
-    let station: String = sqlx::query_scalar("SELECT station_code FROM preparation_items WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or_else(|| AppError::not_found("Item persiapan tidak ditemukan"))?;
+    let station: String = sqlx::query_scalar(
+        r#"
+        SELECT pi.station_code
+        FROM preparation_items pi
+        JOIN preparation_tickets pt ON pt.id = pi.ticket_id
+        WHERE pi.id = $1 AND pt.outlet_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("Item persiapan tidak ditemukan"))?;
     check_station_permission(&auth, &station, true)?;
 
     sqlx::query("UPDATE preparation_items SET issue_flag = $2, updated_by = $3, updated_at = NOW() WHERE id = $1")

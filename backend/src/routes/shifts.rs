@@ -69,10 +69,13 @@ async fn list_shifts(State(state): State<AppState>, auth: AuthUser) -> AppResult
 
 async fn current_shift(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Value>> {
     auth.require_permission("shift.view")?;
-    let row = sqlx::query("SELECT * FROM cashier_shifts WHERE cashier_id = $1 AND status = 'OPEN' LIMIT 1")
-        .bind(auth.user_id)
-        .fetch_optional(&state.pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT * FROM cashier_shifts WHERE cashier_id = $1 AND outlet_id = $2 AND status = 'OPEN' LIMIT 1",
+    )
+    .bind(auth.user_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?;
 
     let Some(s) = row else {
         return Ok(Json(json!(null)));
@@ -110,15 +113,18 @@ async fn current_shift(State(state): State<AppState>, auth: AuthUser) -> AppResu
     })))
 }
 
-async fn fetch_cash_totals(
-    pool: &sqlx::PgPool,
+async fn fetch_cash_totals<'e, E>(
+    executor: E,
     shift_id: Uuid,
-) -> AppResult<(Decimal, Decimal, Decimal, Decimal)> {
+) -> AppResult<(Decimal, Decimal, Decimal, Decimal)>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let rows = sqlx::query(
         "SELECT movement_type, COALESCE(SUM(amount), 0) AS total FROM cash_drawer_movements WHERE shift_id = $1 GROUP BY movement_type",
     )
     .bind(shift_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     let mut sales = dec!(0);
     let mut cin = dec!(0);
@@ -205,11 +211,14 @@ async fn record_cash_movement(
     if !matches!(mtype.as_str(), "CASH_IN" | "CASH_OUT") || req.amount <= Decimal::ZERO || req.reason.trim().is_empty() {
         return Err(AppError::bad_request("Tipe (CASH_IN/CASH_OUT), nominal positif, dan alasan wajib diisi"));
     }
-    let status: String = sqlx::query_scalar("SELECT status FROM cashier_shifts WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or_else(|| AppError::not_found("Shift tidak ditemukan"))?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM cashier_shifts WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("Shift tidak ditemukan"))?;
     if status != "OPEN" {
         return Err(AppError::conflict("Shift sudah ditutup dan tidak dapat diubah"));
     }
@@ -258,16 +267,19 @@ async fn close_shift(
     if req.counted_cash < Decimal::ZERO {
         return Err(AppError::bad_request("Nominal kas fisik tidak boleh negatif"));
     }
-    let (cash_sales, cash_in, cash_out, cash_refunds) = fetch_cash_totals(&state.pool, id).await?;
     let mut tx = state.pool.begin().await?;
-    let s = sqlx::query("SELECT status, opening_float FROM cashier_shifts WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::not_found("Shift tidak ditemukan"))?;
+    let s = sqlx::query(
+        "SELECT status, opening_float FROM cashier_shifts WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Shift tidak ditemukan"))?;
     if s.get::<String, _>("status") != "OPEN" {
         return Err(AppError::conflict("Shift sudah ditutup"));
     }
+    let (cash_sales, cash_in, cash_out, cash_refunds) = fetch_cash_totals(&mut *tx, id).await?;
     let opening_float: Decimal = s.get("opening_float");
     let expected = calculate_expected_cash(opening_float, cash_sales, cash_in, cash_out, cash_refunds);
     let variance = (req.counted_cash - expected).round_dp(2);
@@ -335,11 +347,14 @@ async fn approve_shift(
 ) -> AppResult<Json<Value>> {
     auth.require_permission("shift.approve")?;
     let mut tx = state.pool.begin().await?;
-    let s = sqlx::query("SELECT cashier_id, status FROM cashier_shifts WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::not_found("Shift tidak ditemukan"))?;
+    let s = sqlx::query(
+        "SELECT cashier_id, status FROM cashier_shifts WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Shift tidak ditemukan"))?;
     let cashier_id: Uuid = s.get("cashier_id");
     let status: String = s.get("status");
     if status != "PENDING_APPROVAL" {

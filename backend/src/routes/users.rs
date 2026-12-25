@@ -44,10 +44,12 @@ async fn list_users(State(state): State<AppState>, auth: AuthUser) -> AppResult<
         FROM users u
         LEFT JOIN user_roles ur ON ur.user_id = u.id
         LEFT JOIN roles r ON r.id = ur.role_id
+        WHERE u.outlet_id = $1
         GROUP BY u.id
         ORDER BY u.username
         "#,
     )
+    .bind(auth.outlet_id)
     .fetch_all(&state.pool)
     .await?;
 
@@ -89,9 +91,9 @@ async fn create_user(
             retry,
         ));
     }
-    if req.username.trim().len() < 3 || req.password.len() < 6 {
+    if req.username.trim().len() < 3 || req.password.len() < 8 {
         return Err(AppError::bad_request(
-            "Username minimal 3 karakter dan password minimal 6 karakter",
+            "Username minimal 3 karakter dan password minimal 8 karakter",
         ));
     }
 
@@ -160,17 +162,28 @@ async fn update_user(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("user.manage")?;
     let mut tx = state.pool.begin().await?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND outlet_id = $2")
+            .bind(id)
+            .bind(auth.outlet_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::not_found("Pengguna tidak ditemukan pada outlet ini"));
+    }
     if let Some(name) = req.full_name {
-        sqlx::query("UPDATE users SET full_name = $2, updated_at = NOW() WHERE id = $1")
+        sqlx::query("UPDATE users SET full_name = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
             .bind(id)
             .bind(name.trim())
+            .bind(auth.outlet_id)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(email) = req.email {
-        sqlx::query("UPDATE users SET email = $2, updated_at = NOW() WHERE id = $1")
+        sqlx::query("UPDATE users SET email = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
             .bind(id)
             .bind(if email.trim().is_empty() { None } else { Some(email.trim().to_string()) })
+            .bind(auth.outlet_id)
             .execute(&mut *tx)
             .await?;
     }
@@ -178,9 +191,10 @@ async fn update_user(
         if !active && id == auth.user_id {
             return Err(AppError::bad_request("Tidak dapat menonaktifkan akun sendiri"));
         }
-        sqlx::query("UPDATE users SET is_active = $2, updated_at = NOW() WHERE id = $1")
+        sqlx::query("UPDATE users SET is_active = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
             .bind(id)
             .bind(active)
+            .bind(auth.outlet_id)
             .execute(&mut *tx)
             .await?;
         if !active {
@@ -222,6 +236,15 @@ async fn assign_roles(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("user.manage")?;
     let mut tx = state.pool.begin().await?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND outlet_id = $2")
+            .bind(id)
+            .bind(auth.outlet_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::not_found("Pengguna tidak ditemukan pada outlet ini"));
+    }
     sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -274,16 +297,22 @@ async fn reset_password(
             retry,
         ));
     }
-    if req.new_password.len() < 6 {
-        return Err(AppError::bad_request("Password minimal 6 karakter"));
+    if req.new_password.len() < 8 {
+        return Err(AppError::bad_request("Password minimal 8 karakter"));
     }
     let hash = hash_password(&req.new_password)?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1")
-        .bind(id)
-        .bind(&hash)
-        .execute(&mut *tx)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3",
+    )
+    .bind(id)
+    .bind(&hash)
+    .bind(auth.outlet_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::not_found("Pengguna tidak ditemukan pada outlet ini"));
+    }
     sqlx::query("UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
         .bind(id)
         .execute(&mut *tx)

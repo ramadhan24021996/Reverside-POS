@@ -286,6 +286,7 @@ pub struct CreateOrderReq {
 
 async fn insert_order_item_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    outlet_id: Uuid,
     order_id: Uuid,
     input: &OrderItemInput,
 ) -> AppResult<Uuid> {
@@ -294,9 +295,10 @@ async fn insert_order_item_tx(
     }
 
     let prod = sqlx::query(
-        "SELECT id, sku, name, price, station_code, is_available, is_active FROM products WHERE id = $1",
+        "SELECT id, sku, name, price, station_code, is_available, is_active FROM products WHERE id = $1 AND outlet_id = $2",
     )
     .bind(input.product_id)
+    .bind(outlet_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| AppError::not_found("Produk tidak ditemukan"))?;
@@ -501,7 +503,7 @@ async fn create_order(
     .await?;
 
     for item in &req.items {
-        insert_order_item_tx(&mut tx, order_id, item).await?;
+        insert_order_item_tx(&mut tx, auth.outlet_id, order_id, item).await?;
     }
 
     let totals = recalculate_order_totals_tx(&mut tx, order_id).await?;
@@ -570,7 +572,7 @@ async fn add_item(
     if matches!(status.as_str(), "CANCELLED" | "REJECTED" | "COMPLETED") {
         return Err(AppError::conflict("Tidak dapat menambah item pada order ini"));
     }
-    let item_id = insert_order_item_tx(&mut tx, id, &req).await?;
+    let item_id = insert_order_item_tx(&mut tx, auth.outlet_id, id, &req).await?;
     let totals = recalculate_order_totals_tx(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(json!({ "item_id": item_id, "total_amount": totals.total_amount.to_string() })))

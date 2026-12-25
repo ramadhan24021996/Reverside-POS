@@ -1,0 +1,86 @@
+# Laporan Audit Mendalam & Perbaikan Keamanan — Reverside POS
+
+Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database, Docker Compose, dan skrip operasional, beserta status perbaikan yang sudah diterapkan.
+
+---
+
+## Ringkasan Eksekutif
+
+| Kategori | Status | Catatan |
+|---|---|---|
+| Isolasi Multi-Outlet (`outlet_id`) | **Diperbaiki** | Seluruh temuan pada `users.rs`, `shifts.rs`, `reports.rs`, `orders.rs`, `preparation.rs`, dan `tables.rs` sudah ditutup |
+| Akurasi Tutup Shift (Race Condition) | **Diperbaiki** | `fetch_cash_totals` dipindahkan ke dalam transaksi setelah `FOR UPDATE` |
+| Akurasi Timezone Laporan (`Asia/Jakarta`) | **Diperbaiki** | `parse_range()` dan ringkasan harian kini eksplisit memakai WIB (`+07:00`) |
+| Konsistensi Kebijakan Password | **Diperbaiki** | Minimal **8 karakter** diterapkan konsisten di Setup Awal, `create_user`, dan `reset_password` |
+| Skrip Setup & Compose (`dev`, `prod`, `staging`) | **Diperbaiki** | Auto-create `pos_gowa_internal`, `Caddyfile.staging`, `.env.staging.example`, dan override `GOWA_BASE_URL` |
+| Keamanan Frontend & Pola Berisiko | **Bersih** | Nihil `dangerouslySetInnerHTML`, `innerHTML`, `eval(`, `document.write`, `window.open(`, maupun SQL string interpolation |
+| Tindak Lanjut Opsional & Uji Perangkat Keras | **Terbuka** | Lihat Bagian C di bawah |
+
+---
+
+## Bagian A — Temuan & Perbaikan yang Sudah Diterapkan
+
+### 1. Isolasi Multi-Outlet (`outlet_id`)
+- **`backend/src/routes/users.rs`**
+  - `list_users`: menambahkan `WHERE u.outlet_id = $1`.
+  - `update_user`, `assign_roles`, `reset_password`: memverifikasi user target milik `auth.outlet_id` (mengembalikan `404` jika berbeda outlet) dan menambahkan filter `AND outlet_id = $3` pada `UPDATE`.
+- **`backend/src/routes/shifts.rs`**
+  - `current_shift`, `record_cash_movement`, `close_shift`, `approve_shift`: menambahkan filter `AND outlet_id = $2`.
+- **`backend/src/routes/reports.rs`**
+  - `dashboard_summary`: `kitchen_queue` dan `bar_queue` kini melakukan `JOIN preparation_tickets pt ON pt.id = pi.ticket_id` dan memfilter `WHERE pt.outlet_id = $1`.
+- **`backend/src/routes/orders.rs`**
+  - `insert_order_item_tx`: menerima `outlet_id` dari handler pemanggil dan memfilter produk dengan `WHERE id = $1 AND outlet_id = $2`.
+- **`backend/src/routes/preparation.rs`**
+  - `flag_item_issue`: melakukan `JOIN preparation_tickets pt ON pt.id = pi.ticket_id` dan memfilter `WHERE pi.id = $1 AND pt.outlet_id = $2`.
+- **`backend/src/routes/tables.rs`**
+  - `update_table_status`: memverifikasi meja aktif milik `auth.outlet_id` (mengembalikan `404` jika tidak ada) dan menambahkan `AND outlet_id = $3` pada `UPDATE`.
+
+### 2. Race Condition Tutup Shift
+- **`backend/src/routes/shifts.rs` (`close_shift`)**
+  - `fetch_cash_totals` diubah agar menerima `sqlx::Executor` dan dipanggil **di dalam transaksi** setelah baris `cashier_shifts` dikunci dengan `SELECT ... FOR UPDATE`.
+  - Mencegah selisih `expected_cash` / `variance` jika ada transaksi tunai masuk tepat bersamaan dengan penutupan shift.
+
+### 3. Bug Timezone Laporan (`Asia/Jakarta / +07:00`)
+- **`backend/src/routes/reports.rs`**
+  - `parse_range()` kini menginterpretasikan filter tanggal `YYYY-MM-DD` pada offset **WIB (`+07:00`)** lalu mengonversi ke UTC untuk query `TIMESTAMPTZ` (sebelumnya memakai UTC sehingga transaksi pukul `00:00–06:59 WIB` masuk ke hari sebelumnya).
+  - `today_sales` dan `today_tx` kini eksplisit memakai `(p.created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date` agar tidak bergantung pada timezone sesi database.
+
+### 4. Konsistensi Kebijakan Password
+- **`backend/src/routes/users.rs`**
+  - `create_user` dan `reset_password` dinaikkan dari minimal **6 karakter** menjadi minimal **8 karakter**, selaras dengan validasi pada First-Run Setup Wizard (`POST /api/v1/auth/setup`).
+
+### 5. Perbaikan Infrastruktur & UI dari Audit Sebelumnya
+- `setup.sh` & `setup.ps1`: otomatis membuat Docker network `pos_gowa_internal` jika belum ada.
+- `docker-compose.yml`: mengubah `GOWA_BASE_URL` menjadi `${GOWA_BASE_URL-http://pos-gowa-sandbox:3000}` agar nilai kosong tetap kosong.
+- `docker-compose.staging.yml`, `Caddyfile.staging`, `.env.staging.example`: melengkapi konfigurasi staging Caddy reverse proxy (SSE tanpa buffering).
+- `reverside.conf.example`, `setup-prod.sh`, `Caddyfile`, `docker-compose.prod.yml`: alur deploy produksi 1-file dengan HTTPS otomatis & backup harian PostgreSQL.
+- `frontend/src/components/pages/LoginPage.tsx`: menambahkan **Pengaturan Server** (validasi URL, **Tes Koneksi**, **Simpan**, **Reset Default**).
+- `frontend/src/components/pages/PrintersPage.tsx`: menambahkan tombol & modal **Edit Printer** (`PUT /printers/:id`).
+- `frontend/src/components/pages/WhatsAppIntegrationPage.tsx`: menghapus duplikasi banner notifikasi.
+- `.gitignore`: menambahkan `reverside.conf`, `.env.prev`, `.env.staging`, `frontend/test-results/`, dan `playwright-report/`.
+
+---
+
+## Bagian B — Modul yang Sudah Diaudit & Terverifikasi Kuat
+
+- **`backend/src/auth.rs`**: Hash password Argon2id, token sesi acak 32 byte yang di-hash SHA-256 sebelum disimpan, pengecekan `revoked_at`, `expires_at`, dan `is_active`.
+- **`backend/src/rate_limit.rs`**: *Sliding window* per key dengan pemangkasan otomatis saat bucket melebihi 2048 entri.
+- **`backend/src/services/pricing.rs`**: Kalkulasi `rust_decimal` dengan row-level lock `FOR UPDATE` pada order saat rekalkulasi total.
+- **`backend/src/services/payments/midtrans.rs`**: Verifikasi signature SHA-512 *constant-time*, parsing `expiry_time` dengan fallback `+07:00`, dan status tak dikenal mengembalikan `None`.
+- **`frontend/src/hooks/useRealtime.ts`**: Menggunakan *single-use SSE ticket* (`POST /events/ticket`), sehingga session token tidak pernah muncul di URL query string.
+- **Scan pola berisiko**: Tidak ditemukan `dangerouslySetInnerHTML`, `innerHTML`, `eval(`, `document.write`, `window.open(`, SQL string interpolation, maupun `.unwrap()` di route handler.
+
+---
+
+## Bagian C — Tindak Lanjut Opsional & Pengujian Nyata Sebelum Go-Live
+
+1. **Alasan cetak ulang struk (`backend/src/routes/receipts.rs`)**: `reprint_receipt` belum menerima field opsional `reason` dari body request sehingga `audit_logs.reason` masih `NULL` saat cetak ulang.
+2. **Reversal poin untuk *partial refund* (`backend/src/services/loyalty.rs`)**: `reverse_points_for_order_tx` saat ini menarik seluruh poin order meskipun hanya terjadi refund sebagian.
+3. **Raw USB print di desktop Tauri (`frontend/src-tauri/src/main.rs`)**: saat ini baru mendukung deteksi printer USB/OS (`list_system_printers`); cetak ESC/POS otomatis penuh saat ini berjalan untuk printer **LAN**.
+4. **CSP Tauri (`frontend/src-tauri/tauri.conf.json`)**: `connect-src` mengizinkan `http://127.0.0.1:*`, `http://localhost:*`, `http://192.168.*:*`, dan `https:*`. Disarankan menggunakan **`https://`** untuk akses dari luar/VPN (rentang HTTP `10.*` / `172.16–31.*` tidak diizinkan secara sengaja).
+5. **Rapikan nama file `docs/revew.md`**: file berukuran 32 KB (berbeda isi dengan `docs/REVIEW.md`).
+6. **Pengujian operasional nyata**:
+   - Jalankan E2E Playwright pada frontend terbaru (`Setup Awal`, `Pengaturan Server`, modal CRUD).
+   - Uji fisik printer thermal LAN/USB.
+   - Uji webhook Midtrans live HTTPS & pairing/opt-out GOWA sebelum membuka `sandbox_mode = false`.
+   - Uji *backup & restore* PostgreSQL terjadwal.

@@ -306,12 +306,14 @@ async fn update_table_status(
         ));
     }
 
-    let active_order: Option<Uuid> =
-        sqlx::query_scalar("SELECT active_order_id FROM dining_tables WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?
-            .flatten();
+    let active_order: Option<Uuid> = sqlx::query_scalar(
+        "SELECT active_order_id FROM dining_tables WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("Meja tidak ditemukan"))?;
 
     if active_order.is_some() && matches!(status.as_str(), "AVAILABLE" | "OUT_OF_SERVICE") {
         return Err(AppError::conflict(
@@ -319,9 +321,10 @@ async fn update_table_status(
         ));
     }
 
-    sqlx::query("UPDATE dining_tables SET status = $2, updated_at = NOW() WHERE id = $1")
+    sqlx::query("UPDATE dining_tables SET status = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
         .bind(id)
         .bind(&status)
+        .bind(auth.outlet_id)
         .execute(&state.pool)
         .await?;
 

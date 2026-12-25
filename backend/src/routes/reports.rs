@@ -6,7 +6,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,12 +28,15 @@ pub struct DateFilter {
 }
 
 fn parse_range(f: &DateFilter) -> (DateTime<Utc>, DateTime<Utc>) {
+    // Gunakan Asia/Jakarta (+07:00) agar laporan harian sesuai operasional toko Indonesia
+    let wib = FixedOffset::east_opt(7 * 3600).expect("valid WIB offset");
     let from = f
         .from
         .as_deref()
         .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
+        .and_then(|dt| wib.from_local_datetime(&dt).single())
+        .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| Utc::now() - chrono::Duration::days(30));
 
     let to = f
@@ -41,7 +44,8 @@ fn parse_range(f: &DateFilter) -> (DateTime<Utc>, DateTime<Utc>) {
         .as_deref()
         .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         .and_then(|d| d.and_hms_opt(23, 59, 59))
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
+        .and_then(|dt| wib.from_local_datetime(&dt).single())
+        .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| Utc::now() + chrono::Duration::days(1));
     (from, to)
 }
@@ -58,7 +62,7 @@ async fn dashboard_summary(
         FROM payments p
         WHERE p.outlet_id = $1
           AND p.status IN ('SUCCEEDED', 'PARTIALLY_REFUNDED', 'REFUNDED')
-          AND p.created_at::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date
+          AND (p.created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date
         "#,
     )
     .bind(auth.outlet_id)
@@ -71,7 +75,7 @@ async fn dashboard_summary(
         FROM payments p
         WHERE p.outlet_id = $1
           AND p.status IN ('SUCCEEDED', 'PARTIALLY_REFUNDED')
-          AND p.created_at::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date
+          AND (p.created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date
         "#,
     )
     .bind(auth.outlet_id)
@@ -112,14 +116,30 @@ async fn dashboard_summary(
     .await?;
 
     let kitchen_queue: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM preparation_items WHERE station_code = 'KITCHEN' AND status IN ('QUEUED','ACCEPTED','PREPARING')",
+        r#"
+        SELECT COUNT(*)
+        FROM preparation_items pi
+        JOIN preparation_tickets pt ON pt.id = pi.ticket_id
+        WHERE pt.outlet_id = $1
+          AND pi.station_code = 'KITCHEN'
+          AND pi.status IN ('QUEUED','ACCEPTED','PREPARING')
+        "#,
     )
+    .bind(auth.outlet_id)
     .fetch_one(&state.pool)
     .await?;
 
     let bar_queue: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM preparation_items WHERE station_code = 'BAR' AND status IN ('QUEUED','ACCEPTED','PREPARING')",
+        r#"
+        SELECT COUNT(*)
+        FROM preparation_items pi
+        JOIN preparation_tickets pt ON pt.id = pi.ticket_id
+        WHERE pt.outlet_id = $1
+          AND pi.station_code = 'BAR'
+          AND pi.status IN ('QUEUED','ACCEPTED','PREPARING')
+        "#,
     )
+    .bind(auth.outlet_id)
     .fetch_one(&state.pool)
     .await?;
 
