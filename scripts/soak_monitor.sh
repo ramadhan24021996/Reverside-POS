@@ -5,7 +5,15 @@ set -euo pipefail
 
 INTERVAL="${1:-60}"
 HOURS="${2:-24}"
-OUT="${3:-07_DOCUMENTATION/PRODUCTION_READINESS/soak_metrics.csv}"
+OUT="${3:-logs/soak_metrics.csv}"
+if ! [[ "$INTERVAL" =~ ^[0-9]+$ ]] || [ "$INTERVAL" -lt 1 ]; then
+  echo "ERROR: interval harus bilangan bulat >= 1 detik (diterima: '$INTERVAL')." >&2
+  exit 1
+fi
+if ! [[ "$HOURS" =~ ^[0-9]+$ ]] || [ "$HOURS" -lt 1 ]; then
+  echo "ERROR: durasi jam harus bilangan bulat >= 1 (diterima: '$HOURS')." >&2
+  exit 1
+fi
 SAMPLES=$(( (HOURS * 3600) / INTERVAL ))
 
 mkdir -p "$(dirname "$OUT")"
