@@ -27,11 +27,11 @@ Aplikasi POS *full-stack* siap multi-outlet yang dibangun dengan **Rust/Axum**, 
 |---|---|
 | **POS Kasir & Keranjang** | Pencarian menu cepat, modifier (ukuran, gula, topping), `DINE_IN` (kunci meja), `TAKEAWAY`, dan `ONLINE` (`Web`, `GoFood`, `GrabFood`, `ShopeeFood`, `WhatsApp` + referensi order eksternal) |
 | **Setup Awal Otomatis** | Saat database masih bersih (`ENABLE_DEV_SEED=false`), layar **Setup Awal** otomatis muncul untuk membuat identitas toko & akun `SUPER_ADMIN` pertama, lalu terkunci otomatis (`HTTP 409`) |
-| **Layar Dapur & Bar (KDS / BDS)** | Routing tiket *real-time* melalui Server-Sent Events (SSE) dengan tiket sekali pakai & transisi status pesanan |
-| **Pembayaran & Rekonsiliasi** | Perhitungan desimal presisi (`rust_decimal`), pembayaran `CASH` idempoten, `QRIS` Midtrans Core API v2, cek status / batalkan QR, verifikasi webhook SHA-512 *constant-time*, refund penuh/parsial, serta struk *immutable* dengan riwayat cetak ulang |
+| **Layar Dapur & Bar (KDS / BDS)** | Routing tiket *real-time* melalui Server-Sent Events (SSE) terisolasi per `outlet_id` dengan tiket sekali pakai, menampilkan channel, `Ref:` online (bila ada), dan nama pembuat order |
+| **Pembayaran & Rekonsiliasi** | Perhitungan desimal presisi (`rust_decimal`), pembayaran `CASH` idempoten (*reuse* key saat retry), `QRIS` Midtrans Core API v2, cek status / batalkan QR, verifikasi webhook SHA-512 *constant-time*, refund penuh/parsial, *blind cash count* tutup shift, serta struk *immutable* dengan nama kasir, channel, dan `Ref:` |
 | **Inventori, Resep & Master Data** | CRUD lengkap (edit/hapus dengan soft-delete & proteksi relasi) untuk Kategori, Produk, Modifier Group/Option, Area, Meja, Bahan Baku, dan Supplier; resep/HPP, opname stok, dan peringatan stok menipis |
-| **Printer Thermal ESC/POS** | Format struk & tiket dapur/bar (58mm/80mm, *auto-cut*, pembuka laci kasir khusus `CASH`), antrean otomatis (`print_jobs`), validasi anti-SSRF LAN, dan *failover* otomatis `SLAVE → MASTER` |
-| **Multi-Outlet & Branding Dinamis** | Query terisolasi per `outlet_id`; nama toko & telepon di **Pengaturan → Identitas Outlet** tampil langsung di sidebar di bawah **Reverside POS** |
+| **Printer Thermal ESC/POS** | Format struk & tiket dapur/bar (58mm/80mm, *auto-cut*, pembuka laci kasir khusus `CASH`, channel, `Ref:`, nama staf, jam WIB tanpa UUID), antrean otomatis (`print_jobs`), validasi anti-SSRF LAN, edit/hapus printer, dan *failover* otomatis `SLAVE → MASTER` |
+| **Multi-Outlet & Branding Dinamis** | Seluruh query, audit log, outbox, dan stream SSE terisolasi per `outlet_id`; laporan konsisten WIB (`Asia/Jakarta`); nama toko & telepon di **Pengaturan → Identitas Outlet** tampil langsung di sidebar di bawah **Reverside POS** |
 | **Pengalaman Pengguna Modern** | Mode **Terang / Gelap**, sidebar dapat dilipat, animasi umpan balik transaksi (`ActionFeedbackOverlay`), dan tampilan responsif |
 | **Aplikasi Desktop (Tauri v2)** | Installer ringan (`.exe`/`.msi`, `.deb`, `.rpm`, `.AppImage`), tombol **Pengaturan Server** langsung di layar login (tanpa rebuild saat ganti domain/IP), dan dukungan *auto-updater* bertanda tangan |
 | **Keamanan & Keandalan** | Hash password Argon2id, sesi berbasis database, RBAC 8 role, validasi produksi *fail-closed*, *rate limiting* login/admin/pembayaran, *transactional outbox*, dan container backend terhardening (`cap_drop: [ALL]`, `read_only: true`) |
@@ -238,6 +238,7 @@ npx playwright test
 |---|---|
 | Unit test Rust (`cargo test --lib --locked`) | `53 / 53 LULUS` |
 | Unit & komponen Frontend (Vitest + Testing Library) | `15 / 15 LULUS` |
+| Live API & Nginx Proxy Smoke Test | `11 / 11 LULUS` |
 | E2E Browser (Playwright Chromium) | `3 / 3 LULUS` |
 
 ---
@@ -255,16 +256,20 @@ Reverside-POS/
 ├── scripts/                  # Script monitor & utilitas operasional
 ├── docs/                     # Dokumentasi arsitektur, keamanan, & panduan production
 ├── reverside.conf.example    # Template konfigurasi tunggal production
+├── .env.staging.example      # Template environment staging terisolasi
 ├── setup-prod.sh             # Script auto-setup production (Linux/VPS)
 ├── Caddyfile                 # Reverse proxy HTTPS otomatis (Let's Encrypt)
+├── Caddyfile.staging         # Reverse proxy Caddy untuk stack staging
 ├── docker-compose.yml        # Stack utama (postgres, backend, frontend)
-└── docker-compose.prod.yml   # Override production (Caddy HTTPS + GOWA guard)
+├── docker-compose.prod.yml   # Override production (Caddy HTTPS + GOWA guard)
+└── docker-compose.staging.yml # Stack staging terisolasi
 ```
 
 ---
 
 ## 📚 Indeks Dokumentasi
 
+- **Laporan Audit Keamanan Mendalam:** [docs/DEEP_SECURITY_AUDIT_REPORT.md](docs/DEEP_SECURITY_AUDIT_REPORT.md)
 - **Panduan Perbaikan Production:** [docs/PRODUCTION_FIX_PLAN.md](docs/PRODUCTION_FIX_PLAN.md)
 - **Laporan Kesiapan Production:** [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md)
 - **Arsitektur & Tech Stack:** [docs/02-architecture-and-stack.md](docs/02-architecture-and-stack.md) · [docs/04-api-and-database-mapping.md](docs/04-api-and-database-mapping.md)
