@@ -1,9 +1,11 @@
 # Environment secrets
 .env
+.env.prev
 .env.gowa
 .env.midtrans
 .env.local
 .env.*.local
+reverside.conf
 
 # Database backups & dumps
 *.dump

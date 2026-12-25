@@ -1,0 +1,34 @@
+# Reverside POS — Reverse Proxy HTTPS Otomatis (Caddy)
+# Sertifikat SSL (Let's Encrypt) diterbitkan & diperpanjang otomatis untuk {$POS_DOMAIN}.
+
+{$POS_DOMAIN} {
+	encode gzip zstd
+
+	# Security headers tambahan (pelengkap header dari pos-frontend/nginx.conf)
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# SSE real-time stream (KDS / BDS / Kasir) — wajib tanpa buffering
+	handle /api/v1/events/stream {
+		reverse_proxy pos-frontend:80 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Semua trafik web & API diteruskan ke pos-frontend (nginx internal mem-proxy /api ke pos-backend)
+	handle {
+		reverse_proxy pos-frontend:80 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+}

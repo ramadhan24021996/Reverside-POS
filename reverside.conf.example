@@ -1,0 +1,29 @@
+# ==============================================================================
+# Reverside POS — Konfigurasi Tunggal Production (Salin menjadi `reverside.conf`)
+# ==============================================================================
+# Cukup edit file ini lalu jalankan: bash setup-prod.sh
+# Semua secret (password DB, webhook secret, HTTPS Caddy, network Docker,
+# backup harian, dan aturan keamanan production) akan diatur otomatis.
+
+# 1. Domain publik Anda (tanpa https:// dan tanpa garis miring di akhir).
+#    Contoh: pos.namatoko.com
+#    Kosongkan jika hanya dipakai di 1 PC / jaringan LAN lokal tanpa HTTPS publik.
+DOMAIN=
+
+# 2. (Opsional) Pembayaran Digital Midtrans QRIS
+#    Pilihan MIDTRANS_MODE: sandbox | production
+#    Biarkan server key kosong jika belum memakai Midtrans (mode sandbox internal).
+MIDTRANS_MODE=sandbox
+MIDTRANS_SERVER_KEY=
+MIDTRANS_CLIENT_KEY=
+
+# 3. (Opsional) WhatsApp Gateway (GOWA)
+#    Ubah ke true hanya jika GOWA sudah di-pair dan siap dipakai.
+GOWA_ENABLED=false
+GOWA_BASE_URL=
+
+# 4. Backup otomatis PostgreSQL harian (khusus Linux/Ubuntu dengan cron)
+BACKUP_ENABLED=true
+BACKUP_DIR=/var/backups/reverside-pos
+BACKUP_SCHEDULE="0 2 * * *"
+BACKUP_KEEP_DAYS=14

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Server } from 'lucide-react';
 import { AuthenticationTemplate } from '../templates';
 import { Button, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { useAuth } from '../../hooks/useAuth';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, getApiBaseUrl, setApiBaseUrl } from '../../lib/api';
 
 const DEMO_ACCOUNTS = [
   { label: 'Admin', username: 'admin' },
@@ -38,24 +39,154 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    apiFetch<{ needs_setup: boolean }>('/auth/setup-status')
-      .then((res) => {
-        if (active && res?.needs_setup) {
-          setNeedsSetup(true);
-        }
-      })
-      .catch(() => {
-        // Fallback smoothly to normal login if backend is unreachable or older version
-      })
-      .finally(() => {
-        if (active) setCheckingSetup(false);
-      });
-    return () => {
-      active = false;
-    };
+  // Server URL configuration (useful for Desktop .exe/.msi connecting to VPS/LAN)
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
+  const [serverStatus, setServerStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [testingServer, setTestingServer] = useState(false);
+
+  const checkSetupStatus = useCallback(async () => {
+    setCheckingSetup(true);
+    try {
+      const res = await apiFetch<{ needs_setup: boolean }>('/auth/setup-status');
+      setNeedsSetup(Boolean(res?.needs_setup));
+    } catch {
+      // Fallback smoothly to normal login if backend is unreachable or older version
+      setNeedsSetup(false);
+    } finally {
+      setCheckingSetup(false);
+    }
   }, []);
+
+  useEffect(() => {
+    checkSetupStatus();
+  }, [checkSetupStatus]);
+
+  const normalizeServerUrl = (raw: string): string => {
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new Error('Alamat server harus diawali https:// atau http://');
+    }
+    return trimmed;
+  };
+
+  const handleTestServer = async () => {
+    setServerStatus(null);
+    let target = '';
+    try {
+      target = normalizeServerUrl(serverUrlInput);
+    } catch (err: any) {
+      setServerStatus({ type: 'error', message: err.message });
+      return;
+    }
+    setTestingServer(true);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${target}/health`, { signal: controller.signal });
+      if (!res.ok) {
+        throw new Error(`Server merespons HTTP ${res.status}`);
+      }
+      setServerStatus({
+        type: 'success',
+        message: target ? `Terhubung ke ${target}` : 'Terhubung ke server saat ini (default).',
+      });
+    } catch (err: any) {
+      setServerStatus({
+        type: 'error',
+        message:
+          err?.name === 'AbortError'
+            ? 'Koneksi timeout (8 detik). Periksa alamat server atau jaringan.'
+            : `Tidak dapat terhubung: ${err?.message || 'periksa alamat server'}`,
+      });
+    } finally {
+      window.clearTimeout(timer);
+      setTestingServer(false);
+    }
+  };
+
+  const handleSaveServer = async () => {
+    setServerStatus(null);
+    let normalized = '';
+    try {
+      normalized = normalizeServerUrl(serverUrlInput);
+    } catch (err: any) {
+      setServerStatus({ type: 'error', message: err.message });
+      return;
+    }
+    setApiBaseUrl(normalized || null);
+    setServerUrlInput(normalized);
+    setShowServerConfig(false);
+    setError(null);
+    await checkSetupStatus();
+  };
+
+  const renderServerConfigSection = () => {
+    const activeBase = getApiBaseUrl();
+    return (
+      <div className="mt-5 pt-4 border-t border-stone-200">
+        <button
+          type="button"
+          onClick={() => {
+            setServerUrlInput(getApiBaseUrl());
+            setServerStatus(null);
+            setShowServerConfig((v) => !v);
+          }}
+          className="w-full flex items-center justify-center gap-1.5 text-xs text-stone-500 hover:text-amber-700 transition-colors"
+        >
+          <Server className="w-3.5 h-3.5" />
+          <span>{activeBase ? `Server: ${activeBase}` : 'Pengaturan Server (Opsional)'}</span>
+        </button>
+
+        {showServerConfig && (
+          <div className="mt-3 p-3 rounded-lg bg-stone-50 border border-stone-200 space-y-2.5">
+            <FormField label="Alamat Server API">
+              <TextInput
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder="https://pos.namatoko.com"
+                autoComplete="off"
+              />
+            </FormField>
+            <p className="text-[11px] text-stone-500">
+              Kosongkan untuk memakai alamat default bawaan. Untuk online gunakan <code className="bg-stone-200/70 px-1 rounded">https://</code>.
+            </p>
+            {serverStatus && (
+              <NotificationBanner
+                type={serverStatus.type}
+                message={serverStatus.message}
+                onClose={() => setServerStatus(null)}
+              />
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="secondary" loading={testingServer} onClick={handleTestServer}>
+                Tes Koneksi
+              </Button>
+              <Button type="button" size="sm" onClick={handleSaveServer}>
+                Simpan
+              </Button>
+              {activeBase && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={async () => {
+                    setApiBaseUrl(null);
+                    setServerUrlInput('');
+                    setShowServerConfig(false);
+                    await checkSetupStatus();
+                  }}
+                >
+                  Reset Default
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,6 +342,7 @@ export const LoginPage: React.FC = () => {
             Simpan &amp; Masuk ke Sistem
           </Button>
         </form>
+        {renderServerConfigSection()}
       </AuthenticationTemplate>
     );
   }
@@ -262,6 +394,7 @@ export const LoginPage: React.FC = () => {
           </div>
         </div>
       )}
+      {renderServerConfigSection()}
     </AuthenticationTemplate>
   );
 };

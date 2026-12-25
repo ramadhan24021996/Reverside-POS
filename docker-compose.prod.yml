@@ -1,0 +1,39 @@
+# Reverside POS — Docker Compose Override untuk Production (dengan HTTPS otomatis via Caddy)
+# Dipakai otomatis oleh setup-prod.sh saat DOMAIN diisi di reverside.conf:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+
+services:
+  backend:
+    environment:
+      # Override tanpa fallback ':-' agar GOWA_BASE_URL kosong tetap kosong saat GOWA dimatikan
+      GOWA_BASE_URL: ${GOWA_BASE_URL-}
+      NOTIFICATION_WORKER_ENABLED: ${NOTIFICATION_WORKER_ENABLED:-false}
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: pos-caddy
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_healthy
+    environment:
+      POS_DOMAIN: ${POS_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - pos_edge
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  caddy_data:
+  caddy_config:

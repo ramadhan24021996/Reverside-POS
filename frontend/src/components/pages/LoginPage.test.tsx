@@ -5,6 +5,8 @@ import { LoginPage } from './LoginPage';
 const loginMock = vi.fn();
 const completeSetupMock = vi.fn();
 const apiFetchMock = vi.fn();
+const getApiBaseUrlMock = vi.fn(() => '');
+const setApiBaseUrlMock = vi.fn();
 
 vi.mock('../../hooks/useAuth', () => ({
   useAuth: () => ({
@@ -15,6 +17,8 @@ vi.mock('../../hooks/useAuth', () => ({
 
 vi.mock('../../lib/api', () => ({
   apiFetch: (...args: any[]) => apiFetchMock(...args),
+  getApiBaseUrl: () => getApiBaseUrlMock(),
+  setApiBaseUrl: (url: string | null) => setApiBaseUrlMock(url),
 }));
 
 describe('LoginPage First-Run Setup Wizard', () => {
@@ -87,5 +91,35 @@ describe('LoginPage First-Run Setup Wizard', () => {
       expect(screen.getByRole('button', { name: /Masuk ke Sistem/i })).toBeInTheDocument();
     });
     expect(screen.queryByText('Setup Awal Reverside POS')).not.toBeInTheDocument();
+  });
+
+  it('opens server settings, validates URL, saves it, and re-checks setup status', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce({ needs_setup: false })
+      .mockResolvedValueOnce({ needs_setup: true });
+
+    render(<LoginPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Pengaturan Server/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Pengaturan Server/i }));
+    const input = screen.getByPlaceholderText('https://pos.namatoko.com');
+
+    fireEvent.change(input, { target: { value: 'pos.namatoko.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Simpan$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/harus diawali https:\/\/ atau http:\/\//i)).toBeInTheDocument();
+    });
+    expect(setApiBaseUrlMock).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'https://pos.namatoko.com/' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Simpan$/i }));
+
+    await waitFor(() => {
+      expect(setApiBaseUrlMock).toHaveBeenCalledWith('https://pos.namatoko.com');
+      expect(screen.getByText('Setup Awal Reverside POS')).toBeInTheDocument();
+    });
   });
 });
