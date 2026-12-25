@@ -433,10 +433,12 @@ export const ReceiptPreviewModal: React.FC<{
 }> = ({ receipt, onClose, onReprint, onEmail }) => {
   const [emailInput, setEmailInput] = React.useState('');
   const [sendingEmail, setSendingEmail] = React.useState(false);
+  const [emailStatus, setEmailStatus] = React.useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   React.useEffect(() => {
     setEmailInput('');
     setSendingEmail(false);
+    setEmailStatus(null);
   }, [receipt?.id]);
 
   if (!receipt) return null;
@@ -444,9 +446,17 @@ export const ReceiptPreviewModal: React.FC<{
   const handleSendEmail = async () => {
     if (!onEmail || !emailInput.trim()) return;
     setSendingEmail(true);
+    setEmailStatus(null);
     try {
-      await onEmail(receipt.id, emailInput.trim());
+      const target = emailInput.trim();
+      await onEmail(receipt.id, target);
       setEmailInput('');
+      setEmailStatus({ type: 'success', message: `Struk terkirim ke ${target}.` });
+    } catch (err: any) {
+      setEmailStatus({
+        type: 'error',
+        message: err?.message || 'Gagal mengirim struk via email.',
+      });
     } finally {
       setSendingEmail(false);
     }
@@ -516,22 +526,33 @@ export const ReceiptPreviewModal: React.FC<{
           </p>
         </div>
         {onEmail && (
-          <div className="px-4 py-2.5 bg-stone-50 border-t border-stone-200 flex gap-2">
-            <input
-              type="email"
-              placeholder="email.pelanggan@contoh.com"
-              value={emailInput}
-              onChange={(e) => setEmailInput(e.target.value)}
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-stone-300 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={sendingEmail || !emailInput.trim()}
-              onClick={handleSendEmail}
-            >
-              {sendingEmail ? 'Kirim...' : 'Email'}
-            </Button>
+          <div className="px-4 py-2.5 bg-stone-50 border-t border-stone-200 space-y-1.5">
+            <div className="flex gap-2">
+              <input
+                type="email"
+                placeholder="email.pelanggan@contoh.com"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-stone-300 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={sendingEmail || !emailInput.trim()}
+                onClick={handleSendEmail}
+              >
+                {sendingEmail ? 'Kirim...' : 'Email'}
+              </Button>
+            </div>
+            {emailStatus && (
+              <p
+                className={`text-[11px] font-medium ${
+                  emailStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
+                {emailStatus.message}
+              </p>
+            )}
           </div>
         )}
         <div className="px-4 py-3 bg-stone-50 border-t border-stone-200 flex justify-end gap-2">

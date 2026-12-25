@@ -21,9 +21,20 @@ vi.mock('../../lib/api', () => ({
   setApiBaseUrl: (url: string | null) => setApiBaseUrlMock(url),
 }));
 
+const getLocalServerStatusMock = vi.fn(() => Promise.resolve(null as any));
+const saveDesktopServerModeMock = vi.fn();
+const restartLocalServerMock = vi.fn();
+
+vi.mock('../../lib/desktop', () => ({
+  getLocalServerStatus: () => getLocalServerStatusMock(),
+  saveDesktopServerMode: (...args: any[]) => saveDesktopServerModeMock(...args),
+  restartLocalServer: () => restartLocalServerMock(),
+}));
+
 describe('LoginPage First-Run Setup Wizard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getLocalServerStatusMock.mockResolvedValue(null);
   });
 
   it('shows setup wizard when backend reports needs_setup=true and submits valid data', async () => {
@@ -120,6 +131,86 @@ describe('LoginPage First-Run Setup Wizard', () => {
     await waitFor(() => {
       expect(setApiBaseUrlMock).toHaveBeenCalledWith('https://pos.namatoko.com');
       expect(screen.getByText('Setup Awal Reverside POS')).toBeInTheDocument();
+    });
+  });
+
+  it('allows saving bundled local mode and LAN toggle without validating hidden remote URL', async () => {
+    getLocalServerStatusMock
+      .mockResolvedValueOnce({
+        available: true,
+        mode: 'local',
+        state: 'ready',
+        message: 'Server lokal aktif',
+        api_url: 'http://127.0.0.1:8080',
+        allow_lan: false,
+        backend_port: 8080,
+        pg_port: 5433,
+        data_dir: 'C:\\Users\\Test\\AppData\\Local\\ReversidePOS',
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        mode: 'local',
+        state: 'ready',
+        message: 'Server lokal aktif',
+        api_url: 'http://127.0.0.1:8080',
+        allow_lan: true,
+        backend_port: 8080,
+        pg_port: 5433,
+        data_dir: 'C:\\Users\\Test\\AppData\\Local\\ReversidePOS',
+      });
+    saveDesktopServerModeMock.mockResolvedValueOnce({
+      available: true,
+      mode: 'local',
+      state: 'idle',
+      message: 'Memulai ulang...',
+      api_url: 'http://127.0.0.1:8080',
+      allow_lan: true,
+      backend_port: 8080,
+      pg_port: 5433,
+      data_dir: 'C:\\Users\\Test\\AppData\\Local\\ReversidePOS',
+    });
+    apiFetchMock
+      .mockResolvedValueOnce({ needs_setup: false })
+      .mockResolvedValueOnce({ needs_setup: false });
+
+    render(<LoginPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Server Lokal/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Server Lokal/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Klien \(Server Lain\)/i }));
+    const urlInput = screen.getByPlaceholderText('https://pos.namatoko.com');
+    expect((urlInput as HTMLInputElement).value).toBe('');
+    // Type an invalid remote URL, then switch back to local mode and save
+    fireEvent.change(urlInput, { target: { value: 'invalid-url-without-scheme' } });
+    fireEvent.click(screen.getByRole('button', { name: /Server Lokal \(PC Ini\)/i }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /^Simpan$/i }));
+
+    await waitFor(() => {
+      expect(saveDesktopServerModeMock).toHaveBeenCalledWith('local', '', true);
+    });
+  });
+
+  it('shows error banner and retry button when bundled local server fails to start', async () => {
+    getLocalServerStatusMock.mockResolvedValueOnce({
+      available: true,
+      mode: 'local',
+      state: 'error',
+      message: 'Inisialisasi database lokal gagal',
+      api_url: 'http://127.0.0.1:8080',
+      allow_lan: false,
+      backend_port: 8080,
+      pg_port: 5433,
+      data_dir: 'C:\\Users\\Test\\AppData\\Local\\ReversidePOS',
+    });
+    render(<LoginPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Inisialisasi database lokal gagal')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Coba Lagi/i })).toBeInTheDocument();
     });
   });
 });

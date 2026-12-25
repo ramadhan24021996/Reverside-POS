@@ -148,9 +148,13 @@ jobs:
             $bundleObj["createUpdaterArtifacts"] = $false
           }
           if ($bundleObj.Count -gt 0) {
-            $overridePath = Join-Path $env:RUNNER_TEMP "tauri.override.conf.json"
+            $overridePath = "src-tauri/tauri.ci.override.conf.json"
             @{ bundle = $bundleObj } | ConvertTo-Json -Depth 10 | Out-File -Encoding utf8NoBOM -FilePath $overridePath
-            npx @tauri-apps/cli@2 build --bundles nsis,msi --config "$overridePath"
+            try {
+              npx @tauri-apps/cli@2 build --bundles nsis,msi --config "$overridePath"
+            } finally {
+              Remove-Item -Force -ErrorAction SilentlyContinue $overridePath
+            }
           } else {
             npx @tauri-apps/cli@2 build --bundles nsis,msi
           }

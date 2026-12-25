@@ -87,7 +87,7 @@ struct RuntimeState {
     pg_started_by_us: bool,
     pg_data_dir: PathBuf,
     pg_bin_dir: Option<PathBuf>,
-    starting: bool,
+    generation: u64,
 }
 
 #[derive(Clone)]
@@ -146,7 +146,7 @@ impl LocalServerManager {
                 pg_started_by_us: false,
                 pg_data_dir,
                 pg_bin_dir,
-                starting: false,
+                generation: 0,
             })),
         }
     }
@@ -156,36 +156,48 @@ impl LocalServerManager {
     }
 
     pub fn start_background(&self) {
+        let gen = {
+            let mut st = self.inner.lock().unwrap();
+            st.generation = st.generation.wrapping_add(1);
+            st.generation
+        };
         let mgr = self.clone();
         std::thread::spawn(move || {
-            mgr.start_sync();
+            mgr.start_sync(gen);
         });
     }
 
-    pub fn start_sync(&self) {
+    fn is_current(&self, gen: u64) -> bool {
+        self.inner.lock().unwrap().generation == gen
+    }
+
+    pub fn start_sync(&self, gen: u64) {
         let Some(bundled) = self.bundled.clone() else {
-            self.set_status("remote", "remote", "", "Server lokal tidak dibundel pada versi ini.");
+            if self.is_current(gen) {
+                self.set_status("remote", "remote", "", "Server lokal tidak dibundel pada versi ini.");
+            }
             return;
         };
 
         let cfg = load_or_create_config(&self.data_dir);
         let mode = normalize_mode(&cfg.mode);
         if mode == "remote" {
-            self.set_status(
-                "remote",
-                "remote",
-                &cfg.remote_url,
-                "Mode klien (terhubung ke server eksternal).",
-            );
+            if self.is_current(gen) {
+                self.set_status(
+                    "remote",
+                    "remote",
+                    &cfg.remote_url,
+                    "Mode klien (terhubung ke server eksternal).",
+                );
+            }
             return;
         }
 
         {
             let mut st = self.inner.lock().unwrap();
-            if st.starting {
+            if st.generation != gen {
                 return;
             }
-            st.starting = true;
             st.status.mode = "local".to_string();
             st.status.allow_lan = cfg.allow_lan;
             st.status.backend_port = cfg.backend_port;
@@ -193,9 +205,14 @@ impl LocalServerManager {
             st.status.api_url = format!("http://127.0.0.1:{}", cfg.backend_port);
         }
 
-        let res = self.boot_local_stack(&bundled, &cfg);
+        let res = self.boot_local_stack(&bundled, &cfg, gen);
+        if !self.is_current(gen) {
+            return;
+        }
         let mut st = self.inner.lock().unwrap();
-        st.starting = false;
+        if st.generation != gen {
+            return;
+        }
         match res {
             Ok(()) => {
                 st.status.state = "ready".to_string();
@@ -215,7 +232,12 @@ impl LocalServerManager {
         }
     }
 
-    fn boot_local_stack(&self, bundled: &BundledPaths, cfg: &DesktopConfig) -> Result<(), String> {
+    fn boot_local_stack(
+        &self,
+        bundled: &BundledPaths,
+        cfg: &DesktopConfig,
+        gen: u64,
+    ) -> Result<(), String> {
         let pg_data = self.data_dir.join("pgdata");
         let logs_dir = self.data_dir.join("logs");
         fs::create_dir_all(&logs_dir)
@@ -226,9 +248,17 @@ impl LocalServerManager {
         let pg_isready_exe = bin_path(&bundled.pg_bin_dir, "pg_isready");
         let createdb_exe = bin_path(&bundled.pg_bin_dir, "createdb");
 
+        if !self.is_current(gen) {
+            return Ok(());
+        }
+
         // 1. First-run PostgreSQL cluster initialization
         if !pg_data.join("PG_VERSION").exists() {
-            self.set_progress("initializing_db", "Menyiapkan database lokal pertama kali...");
+            self.set_progress_if_current(
+                gen,
+                "initializing_db",
+                "Menyiapkan database lokal pertama kali...",
+            );
             if pg_data.exists() {
                 let _ = fs::remove_dir_all(&pg_data);
             }
@@ -285,9 +315,17 @@ impl LocalServerManager {
             }
         }
 
+        if !self.is_current(gen) {
+            return Ok(());
+        }
+
         // 2. Start PostgreSQL if not already listening on pg_port
         if !tcp_port_open("127.0.0.1", cfg.pg_port, Duration::from_millis(250)) {
-            self.set_progress("starting_db", "Menjalankan database PostgreSQL lokal...");
+            self.set_progress_if_current(
+                gen,
+                "starting_db",
+                "Menjalankan database PostgreSQL lokal...",
+            );
             let pg_log = logs_dir.join("postgres.log");
             let mut cmd = Command::new(&pg_ctl_exe);
             cmd.args([
@@ -316,6 +354,10 @@ impl LocalServerManager {
                     detail
                 ));
             }
+            if !self.is_current(gen) {
+                stop_postgres_dir(&bundled.pg_bin_dir, &pg_data);
+                return Ok(());
+            }
             {
                 let mut st = self.inner.lock().unwrap();
                 st.pg_started_by_us = true;
@@ -324,7 +366,11 @@ impl LocalServerManager {
 
         wait_for_postgres(&pg_isready_exe, cfg.pg_port, Duration::from_secs(30))?;
 
-        // 3. Ensure database exists (idempotent)
+        if !self.is_current(gen) {
+            return Ok(());
+        }
+
+        // 3. Ensure database exists (idempotent; ignore only "already exists")
         if createdb_exe.exists() {
             let mut cmd = Command::new(&createdb_exe);
             cmd.args([
@@ -339,14 +385,38 @@ impl LocalServerManager {
             .env("PGPASSWORD", &cfg.db_password)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
             apply_no_window(&mut cmd);
-            let _ = cmd.status();
+            let output = cmd
+                .output()
+                .map_err(|e| format!("Gagal menjalankan createdb PostgreSQL: {e}"))?;
+            if !output.status.success() {
+                let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let _ = fs::write(logs_dir.join("createdb.log"), &stderr_text);
+                if !stderr_text.to_lowercase().contains("already exists") {
+                    return Err(format!(
+                        "Gagal membuat database lokal '{DB_NAME}': {}",
+                        if stderr_text.is_empty() {
+                            format!("exit {}", output.status.code().unwrap_or(-1))
+                        } else {
+                            stderr_text
+                        }
+                    ));
+                }
+            }
+        }
+
+        if !self.is_current(gen) {
+            return Ok(());
         }
 
         // 4. Start pos-backend.exe if /health is not already responding
         if !check_http_health("127.0.0.1", cfg.backend_port, Duration::from_millis(400)) {
-            self.set_progress("starting_backend", "Menjalankan layanan backend Reverside POS...");
+            self.set_progress_if_current(
+                gen,
+                "starting_backend",
+                "Menjalankan layanan backend Reverside POS...",
+            );
             let backend_log = File::create(logs_dir.join("backend.log"))
                 .map_err(|e| format!("Gagal membuka log backend: {e}"))?;
             let backend_err = backend_log
@@ -376,11 +446,21 @@ impl LocalServerManager {
                 .stderr(Stdio::from(backend_err));
             apply_no_window(&mut cmd);
 
-            let child = cmd
+            let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("Gagal menjalankan pos-backend: {e}"))?;
+            if !self.is_current(gen) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(());
+            }
             {
                 let mut st = self.inner.lock().unwrap();
+                if st.generation != gen {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(());
+                }
                 st.backend_child = Some(child);
             }
         }
@@ -388,6 +468,9 @@ impl LocalServerManager {
         // 5. Wait for backend /health
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
+            if !self.is_current(gen) {
+                return Ok(());
+            }
             if check_http_health("127.0.0.1", cfg.backend_port, Duration::from_millis(500)) {
                 return Ok(());
             }
@@ -481,6 +564,7 @@ impl LocalServerManager {
     pub fn stop_all(&self) {
         let (child, pg_started, pg_bin, pg_data) = {
             let mut st = self.inner.lock().unwrap();
+            st.generation = st.generation.wrapping_add(1);
             let child = st.backend_child.take();
             let pg_started = st.pg_started_by_us;
             st.pg_started_by_us = false;
@@ -494,24 +578,17 @@ impl LocalServerManager {
 
         if pg_started {
             if let Some(bin_dir) = pg_bin {
-                let pg_ctl = bin_path(&bin_dir, "pg_ctl");
-                if pg_ctl.exists() && pg_data.join("PG_VERSION").exists() {
-                    let mut cmd = Command::new(&pg_ctl);
-                    cmd.args(["-D", &pg_data.to_string_lossy(), "-m", "fast", "-w", "stop"])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null());
-                    apply_no_window(&mut cmd);
-                    let _ = cmd.status();
-                }
+                stop_postgres_dir(&bin_dir, &pg_data);
             }
         }
     }
 
-    fn set_progress(&self, state: &str, message: &str) {
+    fn set_progress_if_current(&self, gen: u64, state: &str, message: &str) {
         let mut st = self.inner.lock().unwrap();
-        st.status.state = state.to_string();
-        st.status.message = message.to_string();
+        if st.generation == gen {
+            st.status.state = state.to_string();
+            st.status.message = message.to_string();
+        }
     }
 
     fn set_status(&self, mode: &str, state: &str, api_url: &str, message: &str) {
@@ -520,6 +597,19 @@ impl LocalServerManager {
         st.status.state = state.to_string();
         st.status.api_url = api_url.to_string();
         st.status.message = message.to_string();
+    }
+}
+
+fn stop_postgres_dir(bin_dir: &Path, pg_data: &Path) {
+    let pg_ctl = bin_path(bin_dir, "pg_ctl");
+    if pg_ctl.exists() && pg_data.join("PG_VERSION").exists() {
+        let mut cmd = Command::new(&pg_ctl);
+        cmd.args(["-D", &pg_data.to_string_lossy(), "-m", "fast", "-w", "stop"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_no_window(&mut cmd);
+        let _ = cmd.status();
     }
 }
 

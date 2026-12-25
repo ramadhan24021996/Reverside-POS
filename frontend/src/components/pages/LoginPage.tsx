@@ -172,16 +172,28 @@ export const LoginPage: React.FC = () => {
       }
       await new Promise((r) => window.setTimeout(r, 600));
     }
+    setLocalServer((prev) =>
+      prev
+        ? {
+            ...prev,
+            state: 'error',
+            message: 'Server lokal belum siap dalam 36 detik. Periksa log di folder data aplikasi lalu coba lagi.',
+          }
+        : prev
+    );
   }, [checkSetupStatus]);
 
   const handleSaveServer = async () => {
     setServerStatus(null);
+    const needsRemoteUrl = !localServer?.available || desktopMode === 'remote';
     let normalized = '';
-    try {
-      normalized = normalizeServerUrl(serverUrlInput);
-    } catch (err: any) {
-      setServerStatus({ type: 'error', message: err.message });
-      return;
+    if (needsRemoteUrl) {
+      try {
+        normalized = normalizeServerUrl(serverUrlInput);
+      } catch (err: any) {
+        setServerStatus({ type: 'error', message: err.message });
+        return;
+      }
     }
 
     if (localServer?.available) {
@@ -224,10 +236,12 @@ export const LoginPage: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setServerUrlInput(getApiBaseUrl());
-            if (localServer) {
+            if (localServer?.available) {
+              setServerUrlInput(localServer.mode === 'remote' ? localServer.api_url || '' : '');
               setDesktopMode(localServer.mode);
               setAllowLan(localServer.allow_lan);
+            } else {
+              setServerUrlInput(getApiBaseUrl());
             }
             setServerStatus(null);
             setShowServerConfig((v) => !v);

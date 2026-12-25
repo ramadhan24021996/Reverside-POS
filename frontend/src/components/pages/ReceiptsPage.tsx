@@ -43,21 +43,17 @@ export const ReceiptsPage: React.FC = () => {
   };
 
   const handleEmail = async (id: string, toEmail: string) => {
-    try {
-      const res = await apiFetch<{ ok: boolean; receipt_number: string; to_email: string }>(
-        `/receipts/${id}/email`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ to_email: toEmail }),
-        }
-      );
-      setNotice({
-        type: 'success',
-        message: `Struk ${res.receipt_number} berhasil dikirim ke ${res.to_email}.`,
-      });
-    } catch (e: any) {
-      setNotice({ type: 'error', message: e.message || 'Gagal mengirim struk via email.' });
-    }
+    const res = await apiFetch<{ ok: boolean; receipt_number: string; to_email: string }>(
+      `/receipts/${id}/email`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ to_email: toEmail }),
+      }
+    );
+    setNotice({
+      type: 'success',
+      message: `Struk ${res.receipt_number} berhasil dikirim ke ${res.to_email}.`,
+    });
   };
 
   if (loading) return <Spinner />;

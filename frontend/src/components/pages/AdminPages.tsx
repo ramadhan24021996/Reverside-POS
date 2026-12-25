@@ -315,7 +315,7 @@ const SmtpSettingsCard: React.FC = () => {
         body: JSON.stringify({
           enabled: smtp.enabled,
           host: smtp.host,
-          port: Number(smtp.port) || 587,
+          port: Number.isFinite(Number(smtp.port)) ? Number(smtp.port) : 587,
           tls_mode: smtp.tls_mode,
           username: smtp.username,
           password: password || undefined,
@@ -418,7 +418,10 @@ const SmtpSettingsCard: React.FC = () => {
               min={1}
               max={65535}
               value={smtp.port}
-              onChange={(e) => setSmtp({ ...smtp, port: parseInt(e.target.value, 10) || 587 })}
+              onChange={(e) => {
+                const parsed = parseInt(e.target.value, 10);
+                setSmtp({ ...smtp, port: Number.isNaN(parsed) ? 0 : parsed });
+              }}
             />
           </FormField>
         </div>
