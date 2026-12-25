@@ -48,8 +48,15 @@ Dokumen ini berisi daftar perbaikan yang **sudah selesai dikerjakan** beserta pa
    ```env
    CORS_ALLOWED_ORIGINS=https://pos.domainanda.com,tauri://localhost,http://tauri.localhost,https://tauri.localhost
    ```
-4. **Hapus data contoh** (jika instalasi berasal dari migrasi `0002_seed_dev.sql` lama) menggunakan `TRUNCATE ...` sebelum mulai transaksi nyata, lalu buat akun `SUPER_ADMIN` asli lewat **Setup Awal Reverside POS**.
-   - *Rekomendasi lanjutan:* pisahkan `0002_seed_dev.sql` menjadi data referensi wajib (`roles`, `permissions`, `units`, `stations`, `outlets`, `outlet_settings`) dan script seed dev opsional terpisah.
+4. **Data awal bersih otomatis pada instalasi baru**
+   - Data contoh (`Kopi Senja & Kitchen`, area, meja, kategori, menu, modifier, bahan, stok, supplier, resep, customer, member, poin) **sudah dipisahkan** dari `backend/migrations/0002_seed_dev.sql` ke `backend/seeds/dev_demo_data.sql` dan hanya dijalankan saat `ENABLE_DEV_SEED=true`.
+   - Saat instalasi baru dengan `ENABLE_DEV_SEED=false`, database otomatis berisi data referensi wajib saja (`outlets` netral `Reverside POS`, `outlet_settings`, `units`, `stations`, `roles`, `permissions`, `role_permissions`) dan langsung menampilkan **Setup Awal Reverside POS**.
+   - *Catatan khusus untuk database lama yang pernah menjalankan `0002_seed_dev.sql` versi lama:* jalankan 1 kali perintah SQL berikut agar checksum `_sqlx_migrations` selaras sebelum menjalankan backend terbaru dengan `RUN_MIGRATIONS_ON_STARTUP=true`:
+     ```sql
+     UPDATE _sqlx_migrations
+     SET checksum = decode('321c87c32d7db75d4609f27fd6904f27b54bb02279d7944e6164530ab6ebb71c72defbfeab2f6f96f4c6670887cc8056', 'hex')
+     WHERE version = 2;
+     ```
 
 ---
 

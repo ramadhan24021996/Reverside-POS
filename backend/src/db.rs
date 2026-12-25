@@ -25,10 +25,20 @@ pub async fn connect_and_migrate(database_url: &str, enable_dev_seed: bool) -> R
     let pool = connect_pool(database_url).await?;
 
     if enable_dev_seed {
+        seed_dev_data(&pool).await?;
         seed_dev_users(&pool).await?;
     }
 
     Ok(pool)
+}
+
+/// Seed optional development demo data (outlet profile, dining areas, tables, menu, stock, recipes, customers).
+/// Strictly skipped when ENABLE_DEV_SEED=false so clean production installs start empty.
+pub async fn seed_dev_data(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(include_str!("../seeds/dev_demo_data.sql"))
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Seed development accounts with valid Argon2id hashes generated at runtime.

@@ -73,6 +73,9 @@ async fn main() {
         .expect("Gagal menghubungkan ke PostgreSQL");
 
     if config.enable_dev_seed {
+        db::seed_dev_data(&pool)
+            .await
+            .expect("Gagal melakukan dev seed demo data");
         db::seed_dev_users(&pool)
             .await
             .expect("Gagal melakukan dev seed users");

@@ -10,6 +10,7 @@ RUN cargo build --release --locked && rm -rf src
 
 # Build actual source
 COPY migrations ./migrations
+COPY seeds ./seeds
 COPY src ./src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
