@@ -194,6 +194,31 @@ Dokumentasi lanjutan tersedia di [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTO
 
 ---
 
+## Panduan Konfigurasi Awal Setelah Instalasi
+
+### 1. Persiapan Sebelum Membuka Aplikasi
+- Pada PC baru tanpa Docker, langsung buka **Reverside POS**.
+- Apabila pada PC yang sama masih terdapat container Docker `pos-backend` yang aktif pada port `8080`, aplikasi desktop akan terhubung ke backend Docker tersebut. Untuk menjalankan mode *all-in-one portable* secara terpisah, hentikan container terlebih dahulu melalui `docker compose down`.
+
+### 2. Inisialisasi Pertama & Akun Administrator
+1. Pada pembukaan pertama, tunggu proses inisialisasi PostgreSQL 16 Portable (`%LOCALAPPDATA%\ReversidePOS\pgdata`) dan `pos-backend.exe` beserta migrasi otomatis selesai. Izinkan akses jaringan **Private** apabila diminta oleh Windows Defender Firewall.
+2. Pada layar **Setup Awal Reverside POS**, lengkapi identitas outlet (**Nama Outlet**, **Alamat**, **Telepon**) serta kredensial akun **`SUPER_ADMIN`** pertama (**Username**, **Nama Lengkap**, **Email** opsional, dan **Password** minimal 8 karakter), lalu pilih **Simpan & Masuk ke Sistem**.
+
+### 3. Konfigurasi Modul Inti
+1. **Pengaturan → Identitas Outlet, Pajak & Stok:** atur footer struk, tarif PPN (contoh `0.11` untuk 11%), *service charge*, pemicu pemotongan stok (`PAYMENT_SUCCEEDED` atau `ORDER_SUBMITTED`), dan kebijakan stok minus (`WARN`, `BLOCK`, atau `ALLOW`).
+2. **Pengaturan → Email SMTP** *(opsional):* aktifkan konfigurasi SMTP aplikasi, isi `Host`, `Port` (`587` untuk `STARTTLS` / `465` untuk `TLS`), `Email Pengirim`, `Username`, dan `Password` *(untuk Gmail gunakan **App Password**)*, simpan, lalu verifikasi melalui **Kirim Email Tes**.
+3. **Administrasi → Printer Hub** *(opsional):* daftarkan satu printer `MASTER` (struk kasir dan *failover*) serta printer `SLAVE` (`KITCHEN`, `BAR`, `CHECKER`) melalui `LAN` (`IP:9100`) atau `USB`, pilih lebar kertas `58mm`/`80mm`, lalu jalankan **Test Print**.
+4. **Administrasi → User & Role:** tambahkan akun staf sesuai tugas masing-masing.
+5. **Katalog & Operasional:** lengkapi **Menu & Modifier**, **Meja & Area**, serta **Stok & Mutasi / Resep & HPP**.
+
+### 4. Konfigurasi Multi-Perangkat (LAN / VPN)
+- **PC Utama (Server):** buka **Pengaturan Server** di layar login, pertahankan mode **Server Lokal (PC Ini)**, aktifkan opsi *Izinkan akses dari PC kasir lain (LAN / NetBird)*, simpan, dan izinkan **TCP Port `8080`** (*Inbound Rule*) pada Windows Firewall.
+- **PC Kasir Lain / KDS / BDS (Klien):** buka **Pengaturan Server**, pilih **Klien (Server Lain)**, masukkan alamat PC utama (misalnya `http://192.168.1.10:8080` atau alamat VPN), jalankan **Tes Koneksi**, lalu **Simpan**.
+
+> **Data & Diagnostik:** Seluruh database, konfigurasi, dan log lokal disimpan di `%LOCALAPPDATA%\ReversidePOS` (log tersedia pada subfolder `logs\`). Jangan menghapus folder tersebut agar data tetap aman saat pembaruan installer.
+
+---
+
 ## Pembuatan Akun & Hak Akses (Role)
 
 Mode produksi tidak menyertakan akun bawaan (`ENABLE_DEV_SEED=false`). Seluruh akun dibuat secara mandiri:
