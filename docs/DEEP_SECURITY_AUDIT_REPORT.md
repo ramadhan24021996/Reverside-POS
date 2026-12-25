@@ -80,6 +80,17 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
   - Membatasi nilai diskon poin agar tidak melebihi sisa subtotal order (`subtotal - discount_amount - loyalty_discount_amount`).
 - **`backend/src/services/inventory.rs` (`consume_recipes_for_order_tx`)**: menghapus suffix `:{trigger}` dari `source_ref` (`CONSUME:{order_item_id}:{ingredient_id}:v{version_number}`) agar perubahan `stock_deduction_trigger` tidak pernah memotong stok dua kali.
 
+### 8. Perbaikan Penelusuran Lanjutan (Putaran Keempat)
+- **`backend/src/routes/orders.rs`**:
+  - `apply_discount`: memfilter `outlet_id`, menolak diskon pada order lunas/dibatalkan, dan mengembalikan `404` bila order tidak ditemukan.
+  - `cancel_order`: memfilter `outlet_id`.
+  - `cancel_order_item`: memverifikasi order milik `auth.outlet_id` & belum lunas/dibatalkan, serta mengembalikan `404` jika item tidak ditemukan.
+  - `mark_order_served`: memfilter `outlet_id` dan mengembalikan `404` (bukan `500`) jika order tidak ditemukan.
+- **`backend/src/routes/payments.rs` (`pay_cash`)**: menambahkan filter `outlet_id` pada pengecekan `idempotency_key` replay dan lookup shift `OPEN`.
+- **`backend/src/routes/inventory.rs`**:
+  - `create_manual_movement`: memverifikasi bahan baku aktif milik `auth.outlet_id`.
+  - `create_opname`: menolak `counted_quantity < 0`, memfilter `i.outlet_id = auth.outlet_id`, dan mengembalikan `404` bila bahan tidak ditemukan.
+
 ---
 
 ## Bagian B — Modul yang Sudah Diaudit & Terverifikasi Kuat

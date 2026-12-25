@@ -595,19 +595,34 @@ async fn apply_discount(
         return Err(AppError::bad_request("Nominal diskon valid dan alasan wajib diisi"));
     }
     let mut tx = state.pool.begin().await?;
-    let subtotal: Decimal = sqlx::query_scalar("SELECT subtotal FROM orders WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let ord = sqlx::query(
+        "SELECT subtotal, status, payment_status FROM orders WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Order tidak ditemukan pada outlet ini"))?;
+    let ord_status: String = ord.get("status");
+    let pay_status: String = ord.get("payment_status");
+    if matches!(ord_status.as_str(), "CANCELLED" | "REJECTED" | "COMPLETED")
+        || matches!(pay_status.as_str(), "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED")
+    {
+        return Err(AppError::conflict(
+            "Tidak dapat memberi diskon pada order yang sudah lunas atau dibatalkan",
+        ));
+    }
+    let subtotal: Decimal = ord.get("subtotal");
     if req.discount_amount > subtotal {
         return Err(AppError::bad_request("Diskon tidak boleh melebihi subtotal"));
     }
     sqlx::query(
-        "UPDATE orders SET discount_amount = $2, discount_reason = $3, updated_at = NOW() WHERE id = $1",
+        "UPDATE orders SET discount_amount = $2, discount_reason = $3, updated_at = NOW() WHERE id = $1 AND outlet_id = $4",
     )
     .bind(id)
     .bind(req.discount_amount)
     .bind(req.reason.trim())
+    .bind(auth.outlet_id)
     .execute(&mut *tx)
     .await?;
     let totals = recalculate_order_totals_tx(&mut tx, id).await?;
@@ -800,9 +815,10 @@ async fn cancel_order(
     }
     let mut tx = state.pool.begin().await?;
     let ord = sqlx::query(
-        "SELECT status, payment_status, table_id, member_id FROM orders WHERE id = $1 FOR UPDATE",
+        "SELECT status, payment_status, table_id, member_id FROM orders WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
     )
     .bind(id)
+    .bind(auth.outlet_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("Order tidak ditemukan"))?;
@@ -901,12 +917,34 @@ async fn cancel_order_item(
         return Err(AppError::bad_request("Alasan pembatalan wajib diisi"));
     }
     let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE order_items SET status = 'CANCELLED', cancel_reason = $3, updated_at = NOW() WHERE id = $1 AND order_id = $2")
-        .bind(item_id)
-        .bind(id)
-        .bind(req.reason.trim())
-        .execute(&mut *tx)
-        .await?;
+    let ord = sqlx::query(
+        "SELECT status, payment_status FROM orders WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Order tidak ditemukan pada outlet ini"))?;
+    let ord_status: String = ord.get("status");
+    let pay_status: String = ord.get("payment_status");
+    if matches!(ord_status.as_str(), "CANCELLED" | "REJECTED" | "COMPLETED")
+        || matches!(pay_status.as_str(), "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED")
+    {
+        return Err(AppError::conflict(
+            "Tidak dapat membatalkan item pada order yang sudah lunas atau dibatalkan",
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE order_items SET status = 'CANCELLED', cancel_reason = $3, updated_at = NOW() WHERE id = $1 AND order_id = $2",
+    )
+    .bind(item_id)
+    .bind(id)
+    .bind(req.reason.trim())
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::not_found("Item order tidak ditemukan"));
+    }
     sqlx::query("UPDATE preparation_items SET status = 'CANCELLED', updated_at = NOW() WHERE order_item_id = $1")
         .bind(item_id)
         .execute(&mut *tx)
@@ -937,10 +975,14 @@ async fn mark_order_served(
 ) -> AppResult<Json<Value>> {
     auth.require_any_permission(&["order.create", "kitchen.update", "bar.update"])?;
     let mut tx = state.pool.begin().await?;
-    let ord = sqlx::query("SELECT status, payment_status FROM orders WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let ord = sqlx::query(
+        "SELECT status, payment_status FROM orders WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Order tidak ditemukan pada outlet ini"))?;
     let cur: String = ord.get("status");
     let pay_status: String = ord.get("payment_status");
     let next = if pay_status == "PAID" { "COMPLETED" } else { "SERVED" };

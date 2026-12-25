@@ -158,11 +158,13 @@ async fn pay_cash(
     let mut tx = state.pool.begin().await?;
 
     if let Some(ref key) = idem_key {
-        let existing: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM payments WHERE idempotency_key = $1")
-                .bind(key)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM payments WHERE idempotency_key = $1 AND outlet_id = $2",
+        )
+        .bind(key)
+        .bind(auth.outlet_id)
+        .fetch_optional(&mut *tx)
+        .await?;
         if let Some(pid) = existing {
             let outcome = finalize_verified_payment_tx(&mut tx, pid, Some(auth.user_id), Some(&auth.username)).await?;
             tx.commit().await?;
@@ -204,9 +206,10 @@ async fn pay_cash(
 
     // Link active shift if cashier has one open
     let shift_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM cashier_shifts WHERE cashier_id = $1 AND status = 'OPEN'",
+        "SELECT id FROM cashier_shifts WHERE cashier_id = $1 AND outlet_id = $2 AND status = 'OPEN'",
     )
     .bind(auth.user_id)
+    .bind(auth.outlet_id)
     .fetch_optional(&mut *tx)
     .await?;
 

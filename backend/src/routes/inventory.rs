@@ -357,6 +357,16 @@ async fn create_manual_movement(
     };
 
     let mut tx = state.pool.begin().await?;
+    let ing_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM ingredients WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE",
+    )
+    .bind(req.ingredient_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if ing_exists.is_none() {
+        return Err(AppError::not_found("Bahan baku tidak ditemukan pada outlet ini"));
+    }
     let settings = load_outlet_settings_tx(&mut tx, auth.outlet_id).await?;
     let source_ref = format!("MANUAL:{}:{}", req.ingredient_id, Uuid::new_v4());
     let (bal, warning) = apply_movement_tx(
@@ -463,12 +473,23 @@ async fn create_opname(
     .await?;
 
     for it in req.items {
+        if it.counted_quantity < dec!(0) {
+            return Err(AppError::bad_request("Jumlah hasil opname tidak boleh negatif"));
+        }
         let sys_qty: Decimal = sqlx::query_scalar(
-            "SELECT quantity FROM stock_balances WHERE ingredient_id = $1 FOR UPDATE",
+            r#"
+            SELECT sb.quantity
+            FROM stock_balances sb
+            JOIN ingredients i ON i.id = sb.ingredient_id
+            WHERE sb.ingredient_id = $1 AND i.outlet_id = $2 AND i.is_active = TRUE
+            FOR UPDATE OF sb
+            "#,
         )
         .bind(it.ingredient_id)
-        .fetch_one(&mut *tx)
-        .await?;
+        .bind(auth.outlet_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("Bahan baku tidak ditemukan pada outlet ini"))?;
         let variance = (it.counted_quantity - sys_qty).round_dp(4);
         sqlx::query(
             "INSERT INTO stock_count_items (stock_count_id, ingredient_id, system_quantity, counted_quantity, variance, reason) VALUES ($1, $2, $3, $4, $5, $6)",
