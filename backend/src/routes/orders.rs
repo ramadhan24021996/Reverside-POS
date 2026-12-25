@@ -645,6 +645,39 @@ async fn redeem_points(
         return Err(AppError::bad_request("Jumlah poin harus lebih dari 0"));
     }
     let mut tx = state.pool.begin().await?;
+
+    // Kunci & validasi order berada di outlet yang sama dan belum lunas/dibatalkan
+    let ord = sqlx::query(
+        "SELECT status, payment_status, subtotal, discount_amount, loyalty_discount_amount FROM orders WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Order tidak ditemukan pada outlet ini"))?;
+
+    let ord_status: String = ord.get("status");
+    let pay_status: String = ord.get("payment_status");
+    if matches!(ord_status.as_str(), "CANCELLED" | "REJECTED" | "COMPLETED")
+        || matches!(pay_status.as_str(), "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED")
+    {
+        return Err(AppError::conflict(
+            "Tidak dapat menukar poin pada order yang sudah lunas atau dibatalkan",
+        ));
+    }
+
+    // Kunci baris member dalam outlet yang sama untuk mencegah double-redeem bersamaan
+    let member_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM members WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(req.member_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if member_exists.is_none() {
+        return Err(AppError::not_found("Member tidak ditemukan pada outlet ini"));
+    }
+
     let bal = get_member_balance_tx(&mut tx, req.member_id).await?;
     if bal < req.points {
         return Err(AppError::bad_request(format!(
@@ -653,6 +686,16 @@ async fn redeem_points(
     }
     let settings = load_outlet_settings_tx(&mut tx, auth.outlet_id).await?;
     let discount_val = (Decimal::from(req.points) * settings.loyalty_redeem_value_per_point).round_dp(2);
+
+    let subtotal: Decimal = ord.get("subtotal");
+    let discount_amount: Decimal = ord.get("discount_amount");
+    let loyalty_discount_amount: Decimal = ord.get("loyalty_discount_amount");
+    let remaining_subtotal = (subtotal - discount_amount - loyalty_discount_amount).max(Decimal::ZERO);
+    if discount_val > remaining_subtotal {
+        return Err(AppError::bad_request(format!(
+            "Nilai tukar poin (Rp {discount_val}) melebihi sisa subtotal order (Rp {remaining_subtotal})"
+        )));
+    }
 
     let source_ref = format!("REDEEM:ORDER:{}:{}", id, Uuid::new_v4());
     sqlx::query(
@@ -677,13 +720,14 @@ async fn redeem_points(
             loyalty_points_redeemed = loyalty_points_redeemed + $3,
             loyalty_discount_amount = loyalty_discount_amount + $4,
             updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND outlet_id = $5
         "#,
     )
     .bind(id)
     .bind(req.member_id)
     .bind(req.points)
     .bind(discount_val)
+    .bind(auth.outlet_id)
     .execute(&mut *tx)
     .await?;
 
@@ -712,6 +756,15 @@ async fn submit_order(
 ) -> AppResult<Json<Value>> {
     auth.require_permission("order.create")?;
     let mut tx = state.pool.begin().await?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM orders WHERE id = $1 AND outlet_id = $2")
+            .bind(id)
+            .bind(auth.outlet_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::not_found("Order tidak ditemukan pada outlet ini"));
+    }
     let res = submit_order_and_route_tx(&mut tx, id, auth.user_id, &auth.username).await?;
     tx.commit().await?;
 

@@ -150,7 +150,8 @@ pub async fn apply_movement_tx(
 }
 
 /// Post recipe-based consumption for all active items of an order.
-/// Uses unique `source_ref = ORDER_CONSUME:{order_item_id}:v{version}:{trigger}` to prevent duplicate deductions.
+/// Uses unique `source_ref = CONSUME:{order_item_id}:{ingredient_id}:v{version}` to prevent duplicate deductions
+/// even if `stock_deduction_trigger` is changed between ORDER_SUBMITTED and PAYMENT_SUCCEEDED.
 pub async fn consume_recipes_for_order_tx(
     tx: &mut Transaction<'_, Postgres>,
     order_id: Uuid,
@@ -227,7 +228,7 @@ pub async fn consume_recipes_for_order_tx(
                 })?;
 
             let total_consume = (per_item * Decimal::from(order_qty)).round_dp(4);
-            let source_ref = format!("CONSUME:{order_item_id}:{ingredient_id}:v{version_number}:{trigger}");
+            let source_ref = format!("CONSUME:{order_item_id}:{ingredient_id}:v{version_number}");
             let reason = format!("Konsumsi resep ({product_name} x{order_qty}, trigger {trigger})");
 
             let (posted, warning) = apply_movement_tx(

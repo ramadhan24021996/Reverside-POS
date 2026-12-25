@@ -10,7 +10,8 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 |---|---|---|
 | Isolasi Multi-Outlet (`outlet_id`) | **Diperbaiki** | Seluruh temuan pada `users.rs`, `shifts.rs`, `reports.rs`, `orders.rs`, `preparation.rs`, `tables.rs`, `audit.rs`, dan `customers.rs` sudah ditutup |
 | Akurasi Tutup Shift & Refund Tunai | **Diperbaiki** | `fetch_cash_totals` dipindah setelah `FOR UPDATE`, refund `CASH` hanya masuk ke shift `OPEN`, dan kas fisik di `ShiftsPage.tsx` tidak auto-terisi `expected_cash` |
-| Anti-Deadlock Pindah Meja & Race Poin | **Diperbaiki** | `transfer_table` mengunci baris secara urut UUID; `adjust_points` mengunci baris `members FOR UPDATE` |
+| Anti-Deadlock Pindah Meja & Race Poin | **Diperbaiki** | `transfer_table` mengunci baris urut UUID; `adjust_points` & `redeem_points` mengunci baris `members FOR UPDATE` |
+| Idempotensi Konsumsi Stok Lintas Trigger | **Diperbaiki** | `source_ref` `CONSUME:...` tidak lagi memuat `:{trigger}`, mencegah *double deduction* saat setting berubah |
 | Akurasi Timezone Laporan (`Asia/Jakarta`) | **Diperbaiki** | `parse_range()` dan ringkasan harian kini eksplisit memakai WIB (`+07:00`) |
 | Konsistensi Kebijakan Password | **Diperbaiki** | Minimal **8 karakter** diterapkan konsisten di Setup Awal, `create_user`, dan `reset_password` |
 | Skrip Setup & Compose (`dev`, `prod`, `staging`) | **Diperbaiki** | Auto-create `pos_gowa_internal`, `Caddyfile.staging`, `.env.staging.example`, dan override `GOWA_BASE_URL` |
@@ -70,6 +71,14 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 - **`backend/src/routes/tables.rs` (`transfer_table`)**: mengunci 2 baris meja secara deterministik (`ORDER BY id FOR UPDATE`) agar bebas deadlock, memfilter `outlet_id`, serta mengembalikan `404` jika meja tidak ada.
 - **`backend/src/routes/payments.rs` (`refund`)**: refund `CASH` kini diarahkan ke shift **`OPEN`** milik kasir pemroses (atau shift asal jika masih `OPEN`), sehingga shift yang sudah `CLOSED`/`PENDING_APPROVAL` tidak pernah berubah.
 - **`frontend/src/components/pages/ShiftsPage.tsx`**: menghapus auto-fill `setCountedCash(cur.expected_cash)` agar kasir benar-benar menghitung uang fisik dan input tidak tertimpa saat refresh.
+
+### 7. Perbaikan Audit Berurutan Graphify (Putaran Ketiga)
+- **`backend/src/routes/orders.rs` (`submit_order`)**: memverifikasi `outlet_id == auth.outlet_id` sebelum memanggil `submit_order_and_route_tx`.
+- **`backend/src/routes/orders.rs` (`redeem_points`)**:
+  - Mengunci order (`WHERE id = $1 AND outlet_id = $2 FOR UPDATE`) dan menolak redeem pada order yang sudah `PAID`/`PARTIALLY_REFUNDED`/`REFUNDED`/`CANCELLED`/`REJECTED`/`COMPLETED`.
+  - Mengunci baris `members` (`WHERE id = $1 AND outlet_id = $2 FOR UPDATE`) untuk mencegah *double-redeem* bersamaan.
+  - Membatasi nilai diskon poin agar tidak melebihi sisa subtotal order (`subtotal - discount_amount - loyalty_discount_amount`).
+- **`backend/src/services/inventory.rs` (`consume_recipes_for_order_tx`)**: menghapus suffix `:{trigger}` dari `source_ref` (`CONSUME:{order_item_id}:{ingredient_id}:v{version_number}`) agar perubahan `stock_deduction_trigger` tidak pernah memotong stok dua kali.
 
 ---
 
