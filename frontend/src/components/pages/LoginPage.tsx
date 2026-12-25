@@ -149,8 +149,12 @@ export const LoginPage: React.FC = () => {
                 autoComplete="off"
               />
             </FormField>
-            <p className="text-[11px] text-stone-500">
-              Kosongkan untuk memakai alamat default bawaan. Untuk online gunakan <code className="bg-stone-200/70 px-1 rounded">https://</code>.
+            <p className="text-[11px] text-stone-500 dark:text-stone-400">
+              Kosongkan untuk memakai alamat default bawaan. Untuk online gunakan{' '}
+              <code className="bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-100 px-1 rounded">
+                https://
+              </code>
+              .
             </p>
             {serverStatus && (
               <NotificationBanner
