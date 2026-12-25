@@ -1,51 +1,228 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { apiFetch } from '../../lib/api';
 import { formatDateTime } from '../../lib/format';
 import { useAuth } from '../../hooks/useAuth';
-import type { IngredientRecord } from '../../types';
+import type { IngredientRecord, Product } from '../../types';
+
+interface RecipeDraftItem {
+  ingredient_id: string;
+  quantity: string;
+  unit_code: string;
+}
 
 export const RecipesPage: React.FC = () => {
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission('inventory.manage');
   const [recipes, setRecipes] = useState<any[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [ingredients, setIngredients] = useState<IngredientRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const [productId, setProductId] = useState('');
+  const [notes, setNotes] = useState('');
+  const [draftItems, setDraftItems] = useState<RecipeDraftItem[]>([]);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await apiFetch<any[]>('/recipes');
+      setRecipes(r);
+      if (canManage) {
+        const [pList, iList] = await Promise.all([
+          apiFetch<Product[]>('/products'),
+          apiFetch<IngredientRecord[]>('/inventory/ingredients'),
+        ]);
+        setProducts(pList);
+        setIngredients(iList);
+        setProductId((prev) => prev || pList[0]?.id || '');
+        setDraftItems((prev) => {
+          if (prev.length > 0 || iList.length === 0) return prev;
+          return [{ ingredient_id: iList[0].id, quantity: '', unit_code: iList[0].unit_code }];
+        });
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memuat data resep.' });
+    } finally {
+      setLoading(false);
+    }
+  }, [canManage]);
 
   useEffect(() => {
-    apiFetch<any[]>('/recipes').then(setRecipes).finally(() => setLoading(false));
-  }, []);
+    load();
+  }, [load]);
+
+  const addDraftRow = () => {
+    if (ingredients.length === 0) return;
+    setDraftItems((prev) => [
+      ...prev,
+      { ingredient_id: ingredients[0].id, quantity: '', unit_code: ingredients[0].unit_code },
+    ]);
+  };
+
+  const updateDraftRow = (idx: number, patch: Partial<RecipeDraftItem>) => {
+    setDraftItems((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const next = { ...row, ...patch };
+        if (patch.ingredient_id) {
+          const ing = ingredients.find((x) => x.id === patch.ingredient_id);
+          if (ing) next.unit_code = ing.unit_code;
+        }
+        return next;
+      }),
+    );
+  };
+
+  const removeDraftRow = (idx: number) => {
+    setDraftItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSaveRecipe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!productId || draftItems.length === 0) {
+      setNotice({ type: 'error', message: 'Pilih produk dan tambahkan minimal 1 bahan.' });
+      return;
+    }
+    try {
+      const res = await apiFetch<{ id: string; version: number }>('/recipes', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: productId,
+          notes: notes.trim() || null,
+          items: draftItems.map((it) => ({
+            ingredient_id: it.ingredient_id,
+            quantity: it.quantity,
+            unit_code: it.unit_code,
+          })),
+        }),
+      });
+      setNotes('');
+      setNotice({ type: 'success', message: `Resep disimpan sebagai versi v${res.version}.` });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal menyimpan resep.' });
+    }
+  };
 
   if (loading) return <Spinner />;
 
   return (
     <div className="space-y-4">
+      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
       <p className="text-sm text-stone-500">
         Setiap resep menggunakan versi (versioned) agar histori transaksi tidak berubah saat takaran bahan diperbarui.
       </p>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {recipes.map((r) => (
-          <Card key={r.id} className="p-4 space-y-3">
-            <div className="flex items-start justify-between">
-              <div>
-                <h3 className="text-base font-bold text-stone-900">{r.product_name}</h3>
-                <p className="text-xs text-stone-500">{r.sku} · Harga jual <CurrencyText value={r.price} /></p>
-              </div>
-              <Badge tone="blue">v{r.current_version}</Badge>
+
+      {canManage && (
+        <Card className="p-4">
+          <h2 className="text-sm font-bold text-stone-900 mb-3">Tambah / Perbarui Resep Menu</h2>
+          <form onSubmit={handleSaveRecipe} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <FormField label="Produk Menu">
+                <Select value={productId} onChange={(e) => setProductId(e.target.value)} required disabled={products.length === 0}>
+                  {products.length === 0 && <option value="">— Tambah produk menu dulu —</option>}
+                  {products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)}
+                </Select>
+              </FormField>
+              <FormField label="Catatan Versi (opsional)">
+                <TextInput placeholder="Contoh: Resep standar v1" value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </FormField>
             </div>
-            <div className="divide-y divide-stone-100 border-t border-b border-stone-200 text-sm">
-              {r.items.map((it: any) => (
-                <div key={it.ingredient_id} className="py-2 flex justify-between">
-                  <span>{it.ingredient_name} ({parseFloat(it.quantity)} {it.unit_code})</span>
-                  <CurrencyText value={it.estimated_cost} className="text-stone-600" />
+
+            {ingredients.length === 0 ? (
+              <p className="text-xs text-stone-400">Belum ada bahan baku. Tambahkan bahan di menu Stok &amp; Mutasi terlebih dahulu.</p>
+            ) : (
+              <div className="space-y-2">
+                {draftItems.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-6">
+                      <FormField label={idx === 0 ? 'Bahan' : ''}>
+                        <Select
+                          value={row.ingredient_id}
+                          onChange={(e) => updateDraftRow(idx, { ingredient_id: e.target.value })}
+                        >
+                          {ingredients.map((i) => (
+                            <option key={i.id} value={i.id}>{i.name} ({i.unit_code})</option>
+                          ))}
+                        </Select>
+                      </FormField>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <FormField label={idx === 0 ? 'Takaran' : ''}>
+                        <NumberInput
+                          step="0.0001"
+                          min="0.0001"
+                          value={row.quantity}
+                          onChange={(e) => updateDraftRow(idx, { quantity: e.target.value })}
+                          required
+                        />
+                      </FormField>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <FormField label={idx === 0 ? 'Satuan' : ''}>
+                        <TextInput value={row.unit_code} disabled />
+                      </FormField>
+                    </div>
+                    <div className="sm:col-span-1 flex justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={draftItems.length <= 1}
+                        onClick={() => removeDraftRow(idx)}
+                        aria-label="Hapus baris bahan"
+                      >
+                        <Trash2 className="w-4 h-4 text-red-500" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                <div className="flex flex-wrap justify-between gap-2 pt-2">
+                  <Button type="button" size="sm" variant="secondary" onClick={addDraftRow}>
+                    <Plus className="w-4 h-4" /> Tambah Bahan
+                  </Button>
+                  <Button type="submit" disabled={products.length === 0 || draftItems.length === 0}>
+                    Simpan Versi Resep
+                  </Button>
                 </div>
-              ))}
-            </div>
-            <div className="flex justify-between text-sm font-bold">
-              <span>Estimasi HPP Bahan</span>
-              <CurrencyText value={r.estimated_cost} className="text-amber-700" />
-            </div>
-          </Card>
-        ))}
-      </div>
+              </div>
+            )}
+          </form>
+        </Card>
+      )}
+
+      {recipes.length === 0 ? (
+        <Card className="p-6 text-center text-xs text-stone-400">Belum ada resep terdaftar.</Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {recipes.map((r) => (
+            <Card key={r.id} className="p-4 space-y-3">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-stone-900">{r.product_name}</h3>
+                  <p className="text-xs text-stone-500">{r.sku} · Harga jual <CurrencyText value={r.price} /></p>
+                </div>
+                <Badge tone="blue">v{r.current_version}</Badge>
+              </div>
+              <div className="divide-y divide-stone-100 border-t border-b border-stone-200 text-sm">
+                {r.items.map((it: any) => (
+                  <div key={it.ingredient_id} className="py-2 flex justify-between">
+                    <span>{it.ingredient_name} ({parseFloat(it.quantity)} {it.unit_code})</span>
+                    <CurrencyText value={it.estimated_cost} className="text-stone-600" />
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-between text-sm font-bold">
+                <span>Estimasi HPP Bahan</span>
+                <CurrencyText value={r.estimated_cost} className="text-amber-700" />
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
@@ -56,6 +233,12 @@ export const SuppliersPage: React.FC = () => {
   const [receipts, setReceipts] = useState<any[]>([]);
   const [ingredients, setIngredients] = useState<IngredientRecord[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const [newSupName, setNewSupName] = useState('');
+  const [newSupContact, setNewSupContact] = useState('');
+  const [newSupPhone, setNewSupPhone] = useState('');
+  const [newSupAddress, setNewSupAddress] = useState('');
+
   const [supId, setSupId] = useState('');
   const [ingId, setIngId] = useState('');
   const [qty, setQty] = useState('');
@@ -72,21 +255,51 @@ export const SuppliersPage: React.FC = () => {
       setSuppliers(s);
       setReceipts(r);
       setIngredients(i);
-      if (!supId && s[0]) setSupId(s[0].id);
-      if (!ingId && i[0]) setIngId(i[0].id);
+      setSupId((prev) => prev || s[0]?.id || '');
+      setIngId((prev) => prev || i[0]?.id || '');
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memuat data supplier.' });
     } finally {
       setLoading(false);
     }
-  }, [supId, ingId]);
+  }, []);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  const handleCreateSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSupName.trim()) return;
+    try {
+      const res = await apiFetch<{ id: string }>('/suppliers', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newSupName.trim(),
+          contact_name: newSupContact.trim() || null,
+          phone: newSupPhone.trim() || null,
+          address: newSupAddress.trim() || null,
+        }),
+      });
+      setNewSupName('');
+      setNewSupContact('');
+      setNewSupPhone('');
+      setNewSupAddress('');
+      if (res?.id) setSupId(res.id);
+      setNotice({ type: 'success', message: 'Supplier baru ditambahkan.' });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal menambahkan supplier.' });
+    }
+  };
+
   const handleReceive = async (e: React.FormEvent) => {
     e.preventDefault();
     const ing = ingredients.find((x) => x.id === ingId);
-    if (!ing) return;
+    if (!supId || !ing) {
+      setNotice({ type: 'error', message: 'Pilih supplier dan bahan terlebih dahulu.' });
+      return;
+    }
     try {
       const res = await apiFetch('/purchase-receipts', {
         method: 'POST',
@@ -111,28 +324,53 @@ export const SuppliersPage: React.FC = () => {
       {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
 
       {hasPermission('inventory.manage') && (
-        <Card className="p-4">
-          <h2 className="text-sm font-bold text-stone-900 mb-3">Catat Barang Masuk dari Supplier (PO Receipt)</h2>
-          <form onSubmit={handleReceive} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-            <FormField label="Supplier">
-              <Select value={supId} onChange={(e) => setSupId(e.target.value)}>
-                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </Select>
-            </FormField>
-            <FormField label="Bahan">
-              <Select value={ingId} onChange={(e) => setIngId(e.target.value)}>
-                {ingredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit_code})</option>)}
-              </Select>
-            </FormField>
-            <FormField label="Qty Diterima">
-              <NumberInput step="0.01" value={qty} onChange={(e) => setQty(e.target.value)} required />
-            </FormField>
-            <FormField label="Harga Beli / Unit">
-              <NumberInput value={cost} onChange={(e) => setCost(e.target.value)} required />
-            </FormField>
-            <Button type="submit">Terima Barang</Button>
-          </form>
-        </Card>
+        <div className="space-y-4">
+          <Card className="p-4">
+            <h2 className="text-sm font-bold text-stone-900 mb-3">Tambah Supplier Baru</h2>
+            <form onSubmit={handleCreateSupplier} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+              <FormField label="Nama Supplier">
+                <TextInput placeholder="CV Roastery Nusantara" value={newSupName} onChange={(e) => setNewSupName(e.target.value)} required />
+              </FormField>
+              <FormField label="Nama Kontak">
+                <TextInput placeholder="Budi" value={newSupContact} onChange={(e) => setNewSupContact(e.target.value)} />
+              </FormField>
+              <FormField label="No. Telepon">
+                <TextInput placeholder="0812xxxxxxxx" value={newSupPhone} onChange={(e) => setNewSupPhone(e.target.value)} />
+              </FormField>
+              <FormField label="Alamat">
+                <TextInput placeholder="Kota / Jalan" value={newSupAddress} onChange={(e) => setNewSupAddress(e.target.value)} />
+              </FormField>
+              <Button type="submit">
+                <Plus className="w-4 h-4" /> Tambah
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="p-4">
+            <h2 className="text-sm font-bold text-stone-900 mb-3">Catat Barang Masuk dari Supplier (PO Receipt)</h2>
+            <form onSubmit={handleReceive} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+              <FormField label="Supplier">
+                <Select value={supId} onChange={(e) => setSupId(e.target.value)} required disabled={suppliers.length === 0}>
+                  {suppliers.length === 0 && <option value="">— Tambah supplier dulu —</option>}
+                  {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </Select>
+              </FormField>
+              <FormField label="Bahan">
+                <Select value={ingId} onChange={(e) => setIngId(e.target.value)} required disabled={ingredients.length === 0}>
+                  {ingredients.length === 0 && <option value="">— Tambah bahan dulu —</option>}
+                  {ingredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit_code})</option>)}
+                </Select>
+              </FormField>
+              <FormField label="Qty Diterima">
+                <NumberInput step="0.01" value={qty} onChange={(e) => setQty(e.target.value)} required />
+              </FormField>
+              <FormField label="Harga Beli / Unit">
+                <NumberInput value={cost} onChange={(e) => setCost(e.target.value)} required />
+              </FormField>
+              <Button type="submit" disabled={suppliers.length === 0 || ingredients.length === 0}>Terima Barang</Button>
+            </form>
+          </Card>
+        </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -140,14 +378,20 @@ export const SuppliersPage: React.FC = () => {
           <div className="px-4 py-3 border-b border-stone-200 font-bold text-sm">Daftar Supplier</div>
           <table className="w-full text-sm">
             <tbody className="divide-y divide-stone-100">
-              {suppliers.map((s) => (
-                <tr key={s.id}>
-                  <td className="px-4 py-3">
-                    <p className="font-semibold">{s.name}</p>
-                    <p className="text-xs text-stone-500">{s.contact_name} · {s.phone} · {s.address}</p>
-                  </td>
-                </tr>
-              ))}
+              {suppliers.length === 0 ? (
+                <tr><td className="px-4 py-6 text-center text-xs text-stone-400">Belum ada supplier.</td></tr>
+              ) : (
+                suppliers.map((s) => (
+                  <tr key={s.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold">{s.name}</p>
+                      <p className="text-xs text-stone-500">
+                        {[s.contact_name, s.phone, s.address].filter(Boolean).join(' · ') || '-'}
+                      </p>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </Card>

@@ -114,7 +114,13 @@ export const PaymentsPage: React.FC<{ refreshSignal: number }> = ({ refreshSigna
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={async () => setReceipt(await apiFetch<ReceiptRecord>(`/receipts/${p.receipt_id}`))}
+                      onClick={async () => {
+                        try {
+                          setReceipt(await apiFetch<ReceiptRecord>(`/receipts/${p.receipt_id}`));
+                        } catch (e: any) {
+                          setNotice({ type: 'error', message: e.message || 'Gagal memuat struk.' });
+                        }
+                      }}
                     >
                       <Receipt className="w-3.5 h-3.5" />
                     </Button>

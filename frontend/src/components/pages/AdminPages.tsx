@@ -21,6 +21,8 @@ export const UsersRolesPage: React.FC = () => {
       const [u, r] = await Promise.all([apiFetch<any[]>('/users'), apiFetch<any[]>('/roles')]);
       setUsers(u);
       setRoles(r);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memuat daftar user dan role.' });
     } finally {
       setLoading(false);
     }
@@ -109,15 +111,21 @@ export const UsersRolesPage: React.FC = () => {
 export const AuditLogPage: React.FC = () => {
   const [logs, setLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    apiFetch<any[]>('/audit-logs').then(setLogs).finally(() => setLoading(false));
+    apiFetch<any[]>('/audit-logs')
+      .then(setLogs)
+      .catch((e: any) => setError(e.message || 'Gagal memuat audit log.'))
+      .finally(() => setLoading(false));
   }, []);
 
   if (loading) return <Spinner />;
 
   return (
-    <Card className="overflow-x-auto">
+    <div className="space-y-4">
+      {error && <NotificationBanner type="error" message={error} onClose={() => setError(null)} />}
+      <Card className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-stone-50 text-xs text-stone-500 uppercase border-b border-stone-200">
           <tr>
@@ -142,7 +150,8 @@ export const AuditLogPage: React.FC = () => {
           ))}
         </tbody>
       </table>
-    </Card>
+      </Card>
+    </div>
   );
 };
 
@@ -153,7 +162,10 @@ export const SettingsPage: React.FC = () => {
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
-    apiFetch<OutletSettings>('/settings').then(setForm).finally(() => setLoading(false));
+    apiFetch<OutletSettings>('/settings')
+      .then(setForm)
+      .catch((e: any) => setNotice({ type: 'error', message: e.message || 'Gagal memuat pengaturan outlet.' }))
+      .finally(() => setLoading(false));
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -189,7 +201,14 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  if (loading || !form) return <Spinner />;
+  if (loading) return <Spinner />;
+  if (!form) {
+    return (
+      <div className="space-y-4">
+        {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
+      </div>
+    );
+  }
 
   return (
     <form onSubmit={handleSave} className="max-w-2xl space-y-4">

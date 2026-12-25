@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Eye, CheckCircle, XCircle, Banknote, QrCode, RefreshCw } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput, statusTone } from '../atoms';
 import { FormField, NotificationBanner, PriceBreakdown } from '../molecules';
 import { ReceiptPreviewModal } from '../organisms';
@@ -16,12 +17,14 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
   const [filterStatus, setFilterStatus] = useState('');
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<OrderDetail | null>(null);
-  const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'error' | 'info'; message: string } | null>(null);
   const [feedback, setFeedback] = useState<ActionFeedbackState | null>(null);
 
   const [payMethod, setPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD' | 'CREDIT_CARD'>('CASH');
   const [tendered, setTendered] = useState('');
   const [pendingEpay, setPendingEpay] = useState<any | null>(null);
+  const [epayCountdown, setEpayCountdown] = useState<number | null>(null);
+  const [payBusy, setPayBusy] = useState(false);
   const [discountVal, setDiscountVal] = useState('');
   const [discountReason, setDiscountReason] = useState('');
   const [cancelReason, setCancelReason] = useState('');
@@ -77,6 +80,7 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
 
   const handleInitiateEpay = async () => {
     if (!detail) return;
+    setPayBusy(true);
     try {
       const res = await apiFetch('/payments/initiate', {
         method: 'POST',
@@ -86,11 +90,77 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
       setPendingEpay(res);
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
+    } finally {
+      setPayBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingEpay?.expires_at || pendingEpay?.status !== 'PENDING') {
+      setEpayCountdown(null);
+      return;
+    }
+    const updateTick = () => {
+      const diff = Math.max(0, Math.floor((new Date(pendingEpay.expires_at).getTime() - Date.now()) / 1000));
+      setEpayCountdown(diff);
+    };
+    updateTick();
+    const timer = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingEpay?.expires_at, pendingEpay?.status]);
+
+  const handleCheckEpayStatus = async () => {
+    if (!pendingEpay || !detail) return;
+    setPayBusy(true);
+    try {
+      const res = await apiFetch(`/payments/${pendingEpay.payment_id}/check`, { method: 'POST' });
+      if (res.status === 'SUCCEEDED' && res.receipt_id) {
+        const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
+        setReceipt(rec);
+        setNotice({ type: 'success', message: `Pembayaran QRIS terverifikasi: ${res.receipt_number}` });
+        setFeedback({
+          type: 'success',
+          title: 'QRIS Terverifikasi!',
+          subtitle: `Struk ${res.receipt_number}`,
+        });
+        setDetail(null);
+        setPendingEpay(null);
+        load();
+      } else {
+        setPendingEpay((prev: any) => ({ ...prev, ...res }));
+        if (res.status === 'EXPIRED' || res.status === 'FAILED' || res.status === 'CANCELLED') {
+          setNotice({ type: 'warning', message: `Status pembayaran: ${res.status}. Silakan buat tagihan baru jika diperlukan.` });
+        }
+      }
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setPayBusy(false);
+    }
+  };
+
+  const handleExpireEpay = async () => {
+    if (!pendingEpay) return;
+    setPayBusy(true);
+    try {
+      await apiFetch(`/payments/${pendingEpay.payment_id}/expire`, { method: 'POST' });
+      setNotice({ type: 'info', message: 'Tagihan QRIS dibatalkan / kedaluwarsa.' });
+      setFeedback({
+        type: 'cancel',
+        title: 'QRIS Dibatalkan',
+        subtitle: 'Tagihan QRIS dibatalkan / kedaluwarsa',
+      });
+      setPendingEpay(null);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setPayBusy(false);
     }
   };
 
   const handleSimulate = async (outcome: 'SUCCEEDED' | 'FAILED') => {
     if (!pendingEpay || !detail) return;
+    setPayBusy(true);
     try {
       const res = await apiFetch(`/payments/${pendingEpay.payment_id}/sandbox-simulate`, {
         method: 'POST',
@@ -120,6 +190,8 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
       }
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
+    } finally {
+      setPayBusy(false);
     }
   };
 
@@ -314,16 +386,67 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
                         <Button variant="success" onClick={handlePayCash}>Bayar Tunai</Button>
                       </div>
                     ) : (
-                      <Button onClick={handleInitiateEpay}>Buat Tagihan {payMethod} (SANDBOX)</Button>
+                      <Button loading={payBusy} onClick={handleInitiateEpay}>Buat Tagihan {payMethod}</Button>
                     )}
                   </>
                 ) : (
-                  <div className="space-y-2">
-                    <p className="text-xs font-mono">SANDBOX Ref: {pendingEpay.provider_ref}</p>
-                    <div className="flex gap-2">
-                      <Button variant="danger" size="sm" onClick={() => handleSimulate('FAILED')}>Simulasi Gagal</Button>
-                      <Button variant="success" size="sm" onClick={() => handleSimulate('SUCCEEDED')}>Simulasi Webhook Sukses</Button>
+                  <div className="space-y-3">
+                    <div className="bg-white border border-stone-200 rounded-lg p-3 text-xs space-y-2">
+                      <div className="flex items-center justify-between">
+                        <Badge tone={pendingEpay.status === 'EXPIRED' || pendingEpay.status === 'FAILED' ? 'red' : 'amber'}>
+                          {(pendingEpay.provider || 'SANDBOX').toUpperCase()} · {pendingEpay.status}
+                        </Badge>
+                        {epayCountdown !== null && pendingEpay.status === 'PENDING' && (
+                          <span className="font-mono font-semibold text-stone-700">
+                            {String(Math.floor(epayCountdown / 60)).padStart(2, '0')}:
+                            {String(epayCountdown % 60).padStart(2, '0')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-mono text-stone-600">Ref: {pendingEpay.provider_order_id || pendingEpay.provider_ref}</p>
+                      {(pendingEpay.qr_string || pendingEpay.qr_code_url) && pendingEpay.status === 'PENDING' && (
+                        <div className="flex flex-col items-center py-2">
+                          {pendingEpay.qr_string ? (
+                            <div className="p-2 bg-white rounded-lg border border-stone-200 shadow-sm">
+                              <QRCodeSVG value={pendingEpay.qr_string} size={180} />
+                            </div>
+                          ) : (
+                            <img
+                              src={pendingEpay.qr_code_url}
+                              alt="QRIS Dynamic"
+                              className="w-44 h-44 rounded-lg border border-stone-200 bg-white p-1"
+                            />
+                          )}
+                        </div>
+                      )}
+                      {pendingEpay.notice && <p className="text-stone-600">{pendingEpay.notice}</p>}
                     </div>
+
+                    <div className="flex gap-2">
+                      <Button variant="secondary" size="sm" className="flex-1" loading={payBusy} onClick={handleCheckEpayStatus}>
+                        <RefreshCw className="w-4 h-4" /> Cek Status
+                      </Button>
+                      {pendingEpay.status === 'PENDING' ? (
+                        <Button variant="danger" size="sm" className="flex-1" loading={payBusy} onClick={handleExpireEpay}>
+                          <XCircle className="w-4 h-4" /> Batalkan QR
+                        </Button>
+                      ) : (
+                        <Button variant="primary" size="sm" className="flex-1" onClick={() => setPendingEpay(null)}>
+                          Buat Ulang
+                        </Button>
+                      )}
+                    </div>
+
+                    {pendingEpay.provider !== 'midtrans' && pendingEpay.status === 'PENDING' && (
+                      <div className="flex gap-2 pt-1 border-t border-stone-200">
+                        <Button variant="danger" size="sm" className="flex-1" loading={payBusy} onClick={() => handleSimulate('FAILED')}>
+                          Simulasi Gagal
+                        </Button>
+                        <Button variant="success" size="sm" className="flex-1" loading={payBusy} onClick={() => handleSimulate('SUCCEEDED')}>
+                          Simulasi Webhook Sukses
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </Card>
@@ -358,8 +481,12 @@ export const OrdersPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
                   size="sm"
                   variant="secondary"
                   onClick={async () => {
-                    const r = await apiFetch<ReceiptRecord>(`/receipts/${detail.receipt_id}`);
-                    setReceipt(r);
+                    try {
+                      const r = await apiFetch<ReceiptRecord>(`/receipts/${detail.receipt_id}`);
+                      setReceipt(r);
+                    } catch (e: any) {
+                      setNotice({ type: 'error', message: e.message || 'Gagal memuat struk.' });
+                    }
                   }}
                 >
                   Lihat Struk

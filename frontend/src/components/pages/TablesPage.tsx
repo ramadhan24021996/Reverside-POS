@@ -17,6 +17,7 @@ export const TablesPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
   const [newCode, setNewCode] = useState('');
   const [newCap, setNewCap] = useState('4');
   const [newArea, setNewArea] = useState('');
+  const [areaName, setAreaName] = useState('');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -27,17 +28,34 @@ export const TablesPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
       ]);
       setAreas(a);
       setTables(t);
-      if (!newArea && a[0]) setNewArea(a[0].id);
+      setNewArea((prev) => prev || a[0]?.id || '');
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
     } finally {
       setLoading(false);
     }
-  }, [newArea]);
+  }, []);
 
   useEffect(() => {
     load();
   }, [load, refreshSignal]);
+
+  const handleAddArea = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!areaName.trim()) return;
+    try {
+      const res = await apiFetch<{ id: string }>('/dining-areas', {
+        method: 'POST',
+        body: JSON.stringify({ name: areaName.trim(), sort_order: areas.length + 1 }),
+      });
+      setAreaName('');
+      if (res?.id) setNewArea(res.id);
+      setNotice({ type: 'success', message: 'Area meja baru ditambahkan.' });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
 
   const updateStatus = async (status: string) => {
     if (!selected) return;
@@ -72,6 +90,10 @@ export const TablesPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
 
   const handleAddTable = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newArea) {
+      setNotice({ type: 'error', message: 'Buat dan pilih area meja terlebih dahulu.' });
+      return;
+    }
     try {
       await apiFetch('/tables', {
         method: 'POST',
@@ -131,23 +153,38 @@ export const TablesPage: React.FC<{ refreshSignal: number }> = ({ refreshSignal 
       )}
 
       {hasPermission('table.manage') && (
-        <Card className="p-4">
-          <h3 className="text-sm font-bold text-stone-900 mb-3">Tambah Meja Baru</h3>
-          <form onSubmit={handleAddTable} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-            <FormField label="Area">
-              <Select value={newArea} onChange={(e) => setNewArea(e.target.value)}>
-                {areas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </Select>
-            </FormField>
-            <FormField label="Kode Meja">
-              <TextInput placeholder="C01" value={newCode} onChange={(e) => setNewCode(e.target.value)} required />
-            </FormField>
-            <FormField label="Kapasitas">
-              <NumberInput value={newCap} onChange={(e) => setNewCap(e.target.value)} min={1} required />
-            </FormField>
-            <Button type="submit"><Plus className="w-4 h-4" /> Tambah</Button>
-          </form>
-        </Card>
+        <div className="space-y-4">
+          <Card className="p-4">
+            <h3 className="text-sm font-bold text-stone-900 mb-3">Tambah Area Meja</h3>
+            <form onSubmit={handleAddArea} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="sm:col-span-2">
+                <FormField label="Nama Area">
+                  <TextInput placeholder="Contoh: Indoor / Outdoor / VIP" value={areaName} onChange={(e) => setAreaName(e.target.value)} required />
+                </FormField>
+              </div>
+              <Button type="submit"><Plus className="w-4 h-4" /> Tambah Area</Button>
+            </form>
+          </Card>
+
+          <Card className="p-4">
+            <h3 className="text-sm font-bold text-stone-900 mb-3">Tambah Meja Baru</h3>
+            <form onSubmit={handleAddTable} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <FormField label="Area">
+                <Select value={newArea} onChange={(e) => setNewArea(e.target.value)} required disabled={areas.length === 0}>
+                  {areas.length === 0 && <option value="">— Buat area dulu —</option>}
+                  {areas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </Select>
+              </FormField>
+              <FormField label="Kode Meja">
+                <TextInput placeholder="C01" value={newCode} onChange={(e) => setNewCode(e.target.value)} required />
+              </FormField>
+              <FormField label="Kapasitas">
+                <NumberInput value={newCap} onChange={(e) => setNewCap(e.target.value)} min={1} required />
+              </FormField>
+              <Button type="submit" disabled={areas.length === 0}><Plus className="w-4 h-4" /> Tambah</Button>
+            </form>
+          </Card>
+        </div>
       )}
     </div>
   );

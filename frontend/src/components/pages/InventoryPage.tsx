@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Plus } from 'lucide-react';
 import { Badge, Button, Card, CurrencyText, NumberInput, Select, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner, StockLevelIndicator } from '../molecules';
 import { apiFetch } from '../../lib/api';
@@ -6,12 +7,26 @@ import { formatDateTime } from '../../lib/format';
 import { useAuth } from '../../hooks/useAuth';
 import type { IngredientRecord } from '../../types';
 
+interface UnitRecord {
+  code: string;
+  name: string;
+  dimension: string;
+}
+
 export const InventoryPage: React.FC = () => {
   const { hasPermission } = useAuth();
   const [ingredients, setIngredients] = useState<IngredientRecord[]>([]);
+  const [units, setUnits] = useState<UnitRecord[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'STOCK' | 'MOVEMENTS' | 'OPNAME'>('STOCK');
+
+  const [ingSku, setIngSku] = useState('');
+  const [ingName, setIngName] = useState('');
+  const [ingUnit, setIngUnit] = useState('g');
+  const [ingMinStock, setIngMinStock] = useState('0');
+  const [ingCost, setIngCost] = useState('0');
+  const [ingOpeningQty, setIngOpeningQty] = useState('0');
 
   const [movIng, setMovIng] = useState('');
   const [movType, setMovType] = useState('ADJUSTMENT_IN');
@@ -25,13 +40,16 @@ export const InventoryPage: React.FC = () => {
 
   const load = useCallback(async () => {
     try {
-      const [ings, movs] = await Promise.all([
+      const [ings, movs, uList] = await Promise.all([
         apiFetch<IngredientRecord[]>('/inventory/ingredients'),
         apiFetch<any[]>('/inventory/movements'),
+        apiFetch<UnitRecord[]>('/inventory/units'),
       ]);
       setIngredients(ings);
       setMovements(movs);
-      if (!movIng && ings[0]) setMovIng(ings[0].id);
+      setUnits(uList);
+      setIngUnit((prev) => (uList.some((u) => u.code === prev) ? prev : uList[0]?.code || 'g'));
+      setMovIng((prev) => prev || ings[0]?.id || '');
       const initialOp: Record<string, string> = {};
       ings.forEach((i) => (initialOp[i.id] = i.quantity));
       setOpnameMap(initialOp);
@@ -40,11 +58,38 @@ export const InventoryPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [movIng]);
+  }, []);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const handleCreateIngredient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch<{ id: string }>('/inventory/ingredients', {
+        method: 'POST',
+        body: JSON.stringify({
+          sku: ingSku.trim(),
+          name: ingName.trim(),
+          unit_code: ingUnit,
+          min_stock: ingMinStock || '0',
+          cost_per_unit: ingCost || '0',
+          opening_quantity: parseFloat(ingOpeningQty || '0') > 0 ? ingOpeningQty : null,
+        }),
+      });
+      setIngSku('');
+      setIngName('');
+      setIngMinStock('0');
+      setIngCost('0');
+      setIngOpeningQty('0');
+      if (res?.id) setMovIng(res.id);
+      setNotice({ type: 'success', message: 'Bahan baku baru ditambahkan.' });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
 
   const handleManualMove = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,31 +145,65 @@ export const InventoryPage: React.FC = () => {
       {tab === 'STOCK' && (
         <>
           {hasPermission('inventory.manage') && (
-            <Card className="p-4">
-              <h2 className="text-sm font-bold text-stone-900 mb-3">Catat Mutasi Manual (Adjustment / Waste)</h2>
-              <form onSubmit={handleManualMove} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-                <FormField label="Bahan">
-                  <Select value={movIng} onChange={(e) => setMovIng(e.target.value)}>
-                    {ingredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit_code})</option>)}
-                  </Select>
-                </FormField>
-                <FormField label="Tipe">
-                  <Select value={movType} onChange={(e) => setMovType(e.target.value)}>
-                    <option value="ADJUSTMENT_IN">ADJUSTMENT_IN</option>
-                    <option value="ADJUSTMENT_OUT">ADJUSTMENT_OUT</option>
-                    <option value="WASTE">WASTE</option>
-                    <option value="PURCHASE_IN">PURCHASE_IN</option>
-                  </Select>
-                </FormField>
-                <FormField label="Jumlah">
-                  <NumberInput step="0.01" value={movQty} onChange={(e) => setMovQty(e.target.value)} required />
-                </FormField>
-                <FormField label="Alasan (Wajib)">
-                  <TextInput value={movReason} onChange={(e) => setMovReason(e.target.value)} required />
-                </FormField>
-                <Button type="submit">Simpan</Button>
-              </form>
-            </Card>
+            <div className="space-y-4">
+              <Card className="p-4">
+                <h2 className="text-sm font-bold text-stone-900 mb-3">Tambah Bahan Baku Baru</h2>
+                <form onSubmit={handleCreateIngredient} className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                  <FormField label="SKU">
+                    <TextInput placeholder="ING-001" value={ingSku} onChange={(e) => setIngSku(e.target.value)} required />
+                  </FormField>
+                  <div className="sm:col-span-2">
+                    <FormField label="Nama Bahan">
+                      <TextInput placeholder="Biji Kopi Arabica" value={ingName} onChange={(e) => setIngName(e.target.value)} required />
+                    </FormField>
+                  </div>
+                  <FormField label="Satuan">
+                    <Select value={ingUnit} onChange={(e) => setIngUnit(e.target.value)}>
+                      {units.map((u) => <option key={u.code} value={u.code}>{u.code} ({u.name})</option>)}
+                    </Select>
+                  </FormField>
+                  <FormField label="Min. Stok">
+                    <NumberInput step="0.01" min="0" value={ingMinStock} onChange={(e) => setIngMinStock(e.target.value)} required />
+                  </FormField>
+                  <FormField label="Harga/Unit (IDR)">
+                    <NumberInput step="0.01" min="0" value={ingCost} onChange={(e) => setIngCost(e.target.value)} required />
+                  </FormField>
+                  <FormField label="Stok Awal (opsional)">
+                    <NumberInput step="0.01" min="0" value={ingOpeningQty} onChange={(e) => setIngOpeningQty(e.target.value)} />
+                  </FormField>
+                  <Button type="submit" className="sm:col-span-5 sm:justify-self-end">
+                    <Plus className="w-4 h-4" /> Tambah Bahan
+                  </Button>
+                </form>
+              </Card>
+
+              <Card className="p-4">
+                <h2 className="text-sm font-bold text-stone-900 mb-3">Catat Mutasi Manual (Adjustment / Waste)</h2>
+                <form onSubmit={handleManualMove} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+                  <FormField label="Bahan">
+                    <Select value={movIng} onChange={(e) => setMovIng(e.target.value)} required disabled={ingredients.length === 0}>
+                      {ingredients.length === 0 && <option value="">— Tambah bahan dulu —</option>}
+                      {ingredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit_code})</option>)}
+                    </Select>
+                  </FormField>
+                  <FormField label="Tipe">
+                    <Select value={movType} onChange={(e) => setMovType(e.target.value)}>
+                      <option value="ADJUSTMENT_IN">ADJUSTMENT_IN</option>
+                      <option value="ADJUSTMENT_OUT">ADJUSTMENT_OUT</option>
+                      <option value="WASTE">WASTE</option>
+                      <option value="PURCHASE_IN">PURCHASE_IN</option>
+                    </Select>
+                  </FormField>
+                  <FormField label="Jumlah">
+                    <NumberInput step="0.01" value={movQty} onChange={(e) => setMovQty(e.target.value)} required />
+                  </FormField>
+                  <FormField label="Alasan (Wajib)">
+                    <TextInput value={movReason} onChange={(e) => setMovReason(e.target.value)} required />
+                  </FormField>
+                  <Button type="submit" disabled={ingredients.length === 0}>Simpan</Button>
+                </form>
+              </Card>
+            </div>
           )}
           <Card className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -139,7 +218,9 @@ export const InventoryPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {ingredients.map((i) => (
+                {ingredients.length === 0 ? (
+                  <tr><td colSpan={6} className="px-4 py-6 text-center text-xs text-stone-400">Belum ada bahan baku. Tambahkan bahan di atas.</td></tr>
+                ) : ingredients.map((i) => (
                   <tr key={i.id}>
                     <td className="px-4 py-3 font-mono text-xs">{i.sku}</td>
                     <td className="px-4 py-3 font-semibold text-stone-900">{i.name}</td>

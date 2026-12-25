@@ -18,6 +18,8 @@ export const CustomersPage: React.FC = () => {
   const load = useCallback(async () => {
     try {
       setRows(await apiFetch<CustomerRecord[]>('/customers'));
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memuat daftar pelanggan.' });
     } finally {
       setLoading(false);
     }
@@ -91,20 +93,32 @@ export const MembersPage: React.FC = () => {
   const [ledger, setLedger] = useState<any[]>([]);
   const [selected, setSelected] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    apiFetch<any[]>('/members').then(setMembers).finally(() => setLoading(false));
+    apiFetch<any[]>('/members')
+      .then(setMembers)
+      .catch((e: any) => setError(e.message || 'Gagal memuat daftar member.'))
+      .finally(() => setLoading(false));
   }, []);
 
   const openLedger = async (m: any) => {
     setSelected(m);
-    setLedger(await apiFetch<any[]>(`/members/${m.id}/ledger`));
+    setError(null);
+    try {
+      setLedger(await apiFetch<any[]>(`/members/${m.id}/ledger`));
+    } catch (e: any) {
+      setError(e.message || 'Gagal memuat buku besar poin.');
+      setLedger([]);
+    }
   };
 
   if (loading) return <Spinner />;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div className="space-y-4">
+      {error && <NotificationBanner type="error" message={error} onClose={() => setError(null)} />}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <Card className="overflow-x-auto">
         <div className="px-4 py-3 border-b border-stone-200 font-bold text-sm">Daftar Member</div>
         <table className="w-full text-sm">
@@ -146,6 +160,7 @@ export const MembersPage: React.FC = () => {
           </div>
         )}
       </Card>
+      </div>
     </div>
   );
 };
