@@ -5,6 +5,12 @@ import { Button, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { useAuth } from '../../hooks/useAuth';
 import { apiFetch, getApiBaseUrl, setApiBaseUrl } from '../../lib/api';
+import {
+  getLocalServerStatus,
+  restartLocalServer,
+  saveDesktopServerMode,
+  type LocalServerStatus,
+} from '../../lib/desktop';
 
 const DEMO_ACCOUNTS = [
   { label: 'Admin', username: 'admin' },
@@ -39,7 +45,10 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Server URL configuration (useful for Desktop .exe/.msi connecting to VPS/LAN)
+  // Server URL / local bundled server configuration (Desktop .exe/.msi)
+  const [localServer, setLocalServer] = useState<LocalServerStatus | null>(null);
+  const [desktopMode, setDesktopMode] = useState<'local' | 'remote'>('local');
+  const [allowLan, setAllowLan] = useState(false);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
   const [serverStatus, setServerStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -59,7 +68,49 @@ export const LoginPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    checkSetupStatus();
+    let active = true;
+    let pollTimer: number | undefined;
+
+    const bootstrap = async () => {
+      const st = await getLocalServerStatus();
+      if (!active) return;
+
+      if (!st || !st.available) {
+        if (st) setLocalServer(st);
+        await checkSetupStatus();
+        return;
+      }
+
+      setLocalServer(st);
+      setDesktopMode(st.mode);
+      setAllowLan(st.allow_lan);
+
+      if (st.mode === 'remote') {
+        if (st.api_url) setApiBaseUrl(st.api_url);
+        await checkSetupStatus();
+        return;
+      }
+
+      if (st.state === 'ready') {
+        setApiBaseUrl(st.api_url || `http://127.0.0.1:${st.backend_port}`);
+        await checkSetupStatus();
+        return;
+      }
+
+      if (st.state === 'error') {
+        setCheckingSetup(false);
+        return;
+      }
+
+      // Still initializing/starting bundled PostgreSQL + pos-backend
+      pollTimer = window.setTimeout(bootstrap, 600);
+    };
+
+    bootstrap();
+    return () => {
+      active = false;
+      if (pollTimer) window.clearTimeout(pollTimer);
+    };
   }, [checkSetupStatus]);
 
   const normalizeServerUrl = (raw: string): string => {
@@ -106,6 +157,23 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const waitForLocalReady = useCallback(async () => {
+    for (let i = 0; i < 60; i++) {
+      const st = await getLocalServerStatus();
+      if (!st) break;
+      setLocalServer(st);
+      if (st.state === 'ready') {
+        setApiBaseUrl(st.api_url || `http://127.0.0.1:${st.backend_port}`);
+        await checkSetupStatus();
+        return;
+      }
+      if (st.state === 'error' || st.state === 'remote') {
+        return;
+      }
+      await new Promise((r) => window.setTimeout(r, 600));
+    }
+  }, [checkSetupStatus]);
+
   const handleSaveServer = async () => {
     setServerStatus(null);
     let normalized = '';
@@ -115,6 +183,32 @@ export const LoginPage: React.FC = () => {
       setServerStatus({ type: 'error', message: err.message });
       return;
     }
+
+    if (localServer?.available) {
+      try {
+        if (desktopMode === 'remote' && !normalized) {
+          setServerStatus({ type: 'error', message: 'Alamat server API wajib diisi untuk mode Klien.' });
+          return;
+        }
+        const next = await saveDesktopServerMode(desktopMode, normalized, allowLan);
+        setLocalServer(next);
+        setShowServerConfig(false);
+        setError(null);
+        if (desktopMode === 'remote') {
+          setApiBaseUrl(normalized);
+          setServerUrlInput(normalized);
+          await checkSetupStatus();
+        } else {
+          setCheckingSetup(true);
+          await waitForLocalReady();
+          setCheckingSetup(false);
+        }
+      } catch (err: any) {
+        setServerStatus({ type: 'error', message: err?.message || 'Gagal menyimpan mode server.' });
+      }
+      return;
+    }
+
     setApiBaseUrl(normalized || null);
     setServerUrlInput(normalized);
     setShowServerConfig(false);
@@ -124,38 +218,98 @@ export const LoginPage: React.FC = () => {
 
   const renderServerConfigSection = () => {
     const activeBase = getApiBaseUrl();
+    const isBundled = Boolean(localServer?.available);
     return (
-      <div className="mt-5 pt-4 border-t border-stone-200">
+      <div className="mt-5 pt-4 border-t border-stone-200 dark:border-stone-700">
         <button
           type="button"
           onClick={() => {
             setServerUrlInput(getApiBaseUrl());
+            if (localServer) {
+              setDesktopMode(localServer.mode);
+              setAllowLan(localServer.allow_lan);
+            }
             setServerStatus(null);
             setShowServerConfig((v) => !v);
           }}
           className="w-full flex items-center justify-center gap-1.5 text-xs text-stone-500 hover:text-amber-700 transition-colors"
         >
           <Server className="w-3.5 h-3.5" />
-          <span>{activeBase ? `Server: ${activeBase}` : 'Pengaturan Server (Opsional)'}</span>
+          <span>
+            {isBundled && localServer?.mode === 'local'
+              ? `Server Lokal${localServer.allow_lan ? ' (LAN/NetBird Aktif)' : ''} · Port ${localServer.backend_port}`
+              : activeBase
+                ? `Server: ${activeBase}`
+                : 'Pengaturan Server (Opsional)'}
+          </span>
         </button>
 
         {showServerConfig && (
-          <div className="mt-3 p-3 rounded-lg bg-stone-50 border border-stone-200 space-y-2.5">
-            <FormField label="Alamat Server API">
-              <TextInput
-                value={serverUrlInput}
-                onChange={(e) => setServerUrlInput(e.target.value)}
-                placeholder="https://pos.namatoko.com"
-                autoComplete="off"
-              />
-            </FormField>
-            <p className="text-[11px] text-stone-500 dark:text-stone-400">
-              Kosongkan untuk memakai alamat default bawaan. Untuk online gunakan{' '}
-              <code className="bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-100 px-1 rounded">
-                https://
-              </code>
-              .
-            </p>
+          <div className="mt-3 p-3 rounded-lg bg-stone-50 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 space-y-2.5">
+            {isBundled && (
+              <div className="space-y-2 pb-2 border-b border-stone-200 dark:border-stone-700">
+                <p className="text-xs font-semibold text-stone-700 dark:text-stone-200">Mode Operasi</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDesktopMode('local')}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                      desktopMode === 'local'
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 border-stone-300 dark:border-stone-600'
+                    }`}
+                  >
+                    Server Lokal (PC Ini)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopMode('remote')}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                      desktopMode === 'remote'
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 border-stone-300 dark:border-stone-600'
+                    }`}
+                  >
+                    Klien (Server Lain)
+                  </button>
+                </div>
+                {desktopMode === 'local' && (
+                  <label className="flex items-start gap-2 text-[11px] text-stone-600 dark:text-stone-300 pt-1">
+                    <input
+                      type="checkbox"
+                      checked={allowLan}
+                      onChange={(e) => setAllowLan(e.target.checked)}
+                      className="mt-0.5 rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>
+                      Izinkan akses dari PC kasir lain (LAN / NetBird). Pastikan port{' '}
+                      {localServer?.backend_port || 8080} diizinkan di Windows Firewall.
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {(!isBundled || desktopMode === 'remote') && (
+              <>
+                <FormField label="Alamat Server API">
+                  <TextInput
+                    value={serverUrlInput}
+                    onChange={(e) => setServerUrlInput(e.target.value)}
+                    placeholder="https://pos.namatoko.com"
+                    autoComplete="off"
+                  />
+                </FormField>
+                <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                  Kosongkan untuk memakai alamat default bawaan. Untuk online gunakan{' '}
+                  <code className="bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-100 px-1 rounded">
+                    https://
+                  </code>
+                  .
+                </p>
+              </>
+            )}
+
             {serverStatus && (
               <NotificationBanner
                 type={serverStatus.type}
@@ -164,13 +318,15 @@ export const LoginPage: React.FC = () => {
               />
             )}
             <div className="flex flex-wrap gap-2">
-              <Button type="button" size="sm" variant="secondary" loading={testingServer} onClick={handleTestServer}>
-                Tes Koneksi
-              </Button>
+              {(!isBundled || desktopMode === 'remote') && (
+                <Button type="button" size="sm" variant="secondary" loading={testingServer} onClick={handleTestServer}>
+                  Tes Koneksi
+                </Button>
+              )}
               <Button type="button" size="sm" onClick={handleSaveServer}>
                 Simpan
               </Button>
-              {activeBase && (
+              {!isBundled && activeBase && (
                 <Button
                   type="button"
                   size="sm"
@@ -237,11 +393,61 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  if (checkingSetup) {
+  if (
+    localServer?.available &&
+    localServer.mode === 'local' &&
+    localServer.state === 'error'
+  ) {
     return (
       <AuthenticationTemplate>
-        <div className="py-8 flex justify-center">
+        <div className="space-y-4">
+          <NotificationBanner type="error" message={localServer.message} />
+          <div className="flex justify-center">
+            <Button
+              type="button"
+              onClick={async () => {
+                try {
+                  const st = await restartLocalServer();
+                  setLocalServer(st);
+                  setCheckingSetup(true);
+                  await waitForLocalReady();
+                } catch (err: any) {
+                  setLocalServer((prev) =>
+                    prev ? { ...prev, message: err?.message || 'Gagal memulai ulang server lokal.' } : prev
+                  );
+                } finally {
+                  setCheckingSetup(false);
+                }
+              }}
+            >
+              Coba Lagi
+            </Button>
+          </div>
+          {renderServerConfigSection()}
+        </div>
+      </AuthenticationTemplate>
+    );
+  }
+
+  if (checkingSetup) {
+    const isStartingLocal =
+      localServer?.available &&
+      localServer.mode === 'local' &&
+      ['idle', 'initializing_db', 'starting_db', 'starting_backend'].includes(localServer.state);
+    return (
+      <AuthenticationTemplate>
+        <div className="py-8 flex flex-col items-center justify-center gap-3 text-center">
           <Spinner />
+          {isStartingLocal && (
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-stone-800 dark:text-stone-100">
+                {localServer?.message || 'Menyiapkan server lokal...'}
+              </p>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Hanya membutuhkan beberapa detik pada pembukaan pertama.
+              </p>
+            </div>
+          )}
         </div>
       </AuthenticationTemplate>
     );

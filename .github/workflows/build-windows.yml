@@ -3,8 +3,13 @@ name: Build Windows Desktop (Tauri)
 on:
   workflow_dispatch:
     inputs:
+      bundle_local_server:
+        description: "Bundel pos-backend.exe + PostgreSQL 16 Portable (tanpa Docker/WSL)"
+        required: true
+        type: boolean
+        default: true
       api_base_url:
-        description: "Backend API Base URL (contoh: http://192.168.1.10:8080 atau https://pos.domain.com)"
+        description: "Default Backend API Base URL (contoh: http://127.0.0.1:8080 atau http://100.100.10.95:8080)"
         required: true
         default: "http://127.0.0.1:8080"
       release_tag:
@@ -14,6 +19,10 @@ on:
 
 permissions:
   contents: write
+
+env:
+  PG_BINARIES_URL: "https://get.enterprisedb.com/postgresql/postgresql-16.16-2-windows-x64-binaries.zip"
+  PG_BINARIES_SHA256: "add1de261b150e6923266abee293f05050795e73f5356158aee4221a2170c073"
 
 jobs:
   build-windows:
@@ -42,6 +51,51 @@ jobs:
           npm test
           npx tsc --noEmit
 
+      - name: Build bundled pos-backend.exe sidecar
+        if: ${{ inputs.bundle_local_server }}
+        shell: pwsh
+        run: |
+          Push-Location backend
+          cargo build --release --locked
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path "frontend/src-tauri/binaries" | Out-Null
+          Copy-Item -Force "backend/target/release/pos-backend.exe" "frontend/src-tauri/binaries/pos-backend-x86_64-pc-windows-msvc.exe"
+
+      - name: Download & trim PostgreSQL 16 Portable binaries
+        if: ${{ inputs.bundle_local_server }}
+        shell: pwsh
+        run: |
+          $zipPath = Join-Path $env:RUNNER_TEMP "pgsql-win64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "pgsql-extract"
+          $destDir = "frontend/src-tauri/resources/pgsql"
+
+          Invoke-WebRequest -Uri $env:PG_BINARIES_URL -OutFile $zipPath -UseBasicParsing
+          $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actualHash -ne $env:PG_BINARIES_SHA256.ToLower()) {
+            throw "SHA256 PostgreSQL tidak cocok! Expected: $env:PG_BINARIES_SHA256, Actual: $actualHash"
+          }
+
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          foreach ($sub in @("bin", "lib", "share")) {
+            Copy-Item -Recurse -Force (Join-Path $extractDir "pgsql/$sub") (Join-Path $destDir $sub)
+          }
+
+          # Include VC++ runtime DLLs so fresh Windows PCs do not require manual redist install
+          foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $targetDll = Join-Path $destDir "bin/$dll"
+            $sysDll = Join-Path $env:WINDIR "System32/$dll"
+            if (-not (Test-Path $targetDll) -and (Test-Path $sysDll)) {
+              Copy-Item -Force $sysDll $targetDll
+            }
+          }
+
+          $sizeMB = [Math]::Round(((Get-ChildItem -Recurse -File $destDir | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
+          Write-Host "PostgreSQL portable ready: $sizeMB MB"
+
       - name: Check Tauri updater signing key
         id: signing_key
         shell: pwsh
@@ -68,7 +122,7 @@ jobs:
             }
           }
           if (-not $decoded.StartsWith("untrusted comment:")) {
-            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY tidak valid (Missing comment in secret key). Melanjutkan build installer tanpa signature auto-updater. Untuk mengaktifkan auto-updater signed, pastikan secret menyertakan seluruh isi file .key termasuk baris 'untrusted comment:' (atau base64 utuh dari file .key)."
+            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY tidak valid (Missing comment in secret key). Melanjutkan build installer tanpa signature auto-updater."
             "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
             exit 0
           }
@@ -82,11 +136,20 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          $bundleObj = @{}
+          if ("${{ inputs.bundle_local_server }}" -eq "true") {
+            $bundledCfg = Get-Content -Raw "src-tauri/tauri.bundled.conf.json" | ConvertFrom-Json
+            $bundleObj["externalBin"] = $bundledCfg.bundle.externalBin
+            $bundleObj["resources"] = $bundledCfg.bundle.resources
+          }
           if ("${{ steps.signing_key.outputs.enabled }}" -ne "true") {
             Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
             Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
-            $overridePath = Join-Path $env:RUNNER_TEMP "tauri.unsigned.conf.json"
-            '{"bundle":{"createUpdaterArtifacts":false}}' | Out-File -Encoding utf8NoBOM -FilePath $overridePath
+            $bundleObj["createUpdaterArtifacts"] = $false
+          }
+          if ($bundleObj.Count -gt 0) {
+            $overridePath = Join-Path $env:RUNNER_TEMP "tauri.override.conf.json"
+            @{ bundle = $bundleObj } | ConvertTo-Json -Depth 10 | Out-File -Encoding utf8NoBOM -FilePath $overridePath
             npx @tauri-apps/cli@2 build --bundles nsis,msi --config "$overridePath"
           } else {
             npx @tauri-apps/cli@2 build --bundles nsis,msi

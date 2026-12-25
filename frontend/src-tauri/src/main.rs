@@ -1,6 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod local_server;
+
+use local_server::{LocalServerManager, LocalServerStatus};
 use std::process::Command;
+use tauri::Manager;
+
+#[tauri::command]
+fn get_local_server_status(state: tauri::State<'_, LocalServerManager>) -> LocalServerStatus {
+    state.status()
+}
+
+#[tauri::command]
+fn save_desktop_server_mode(
+    state: tauri::State<'_, LocalServerManager>,
+    mode: String,
+    remote_url: String,
+    allow_lan: bool,
+) -> Result<LocalServerStatus, String> {
+    state.save_mode(mode, remote_url, allow_lan)
+}
+
+#[tauri::command]
+fn restart_local_server(
+    state: tauri::State<'_, LocalServerManager>,
+) -> Result<LocalServerStatus, String> {
+    state.restart()
+}
 
 #[tauri::command]
 fn list_system_printers() -> Vec<String> {
@@ -60,10 +86,33 @@ fn main() {
         }
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![list_system_printers])
-        .run(tauri::generate_context!())
+        .setup(|app| {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let resource_dir = app.path().resource_dir().ok();
+            let manager = LocalServerManager::new(exe_dir, resource_dir);
+            manager.start_background();
+            app.manage(manager);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_system_printers,
+            get_local_server_status,
+            save_desktop_server_mode,
+            restart_local_server
+        ])
+        .build(tauri::generate_context!())
         .expect("Gagal menjalankan Reverside POS Desktop");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(manager) = app_handle.try_state::<LocalServerManager>() {
+                manager.stop_all();
+            }
+        }
+    });
 }

@@ -21,6 +21,10 @@ playwright-report/
 backend/target/
 **/target/
 
+# Bundled desktop binaries (populated during CI build)
+frontend/src-tauri/binaries/
+frontend/src-tauri/resources/pgsql/
+
 # Node / Vite
 frontend/node_modules/
 frontend/dist/
