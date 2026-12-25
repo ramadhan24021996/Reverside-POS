@@ -13,6 +13,7 @@ Dibangun dengan **Rust/Axum**, **React 18**, **PostgreSQL 16**, dan **Tauri v2 D
 ![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL%2016-336791?style=flat-square&logo=postgresql)
 ![Tauri](https://img.shields.io/badge/Desktop-Tauri%20v2-FFC131?style=flat-square&logo=tauri)
 ![Docker](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?style=flat-square&logo=docker)
+![License](https://img.shields.io/badge/Lisensi-MIT-blue?style=flat-square)
 
 </div>
 
@@ -219,6 +220,30 @@ Dokumentasi lanjutan tersedia di [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTO
 
 ---
 
+## Konfigurasi Printer Master–Slave
+
+Pengaturan printer dilakukan melalui menu **Administrasi → Printer Hub** (role `SUPER_ADMIN` atau `OWNER`) tanpa penyuntingan file konfigurasi manual.
+
+- **`MASTER` (1 printer per outlet):** printer utama kasir untuk struk pembayaran, pembuka laci kasir (`CASH`), sekaligus tujuan *failover*.
+- **`SLAVE` (satu atau lebih):** printer khusus station (`KITCHEN`, `BAR`, atau `CHECKER`) untuk tiket pesanan otomatis sesuai kategori menu.
+
+### Langkah Pengaturan
+1. **Tambahkan Printer `MASTER`:** pada form **Tambah Printer**, isi **Nama Printer**, pilih **Role** `MASTER (Kasir / Hub)` (**Station** `CASHIER`), pilih koneksi **`LAN / IP (ESC/POS)`** (isi IP statis dan port `9100`) atau **`USB (Tauri Desktop)`** (klik **Scan Printer USB / OS**), pilih lebar kertas (`80 mm` / `58 mm`), centang **Auto-Cut** dan **Cash Drawer** bila terhubung, lalu klik **Simpan Printer**.
+2. **Tambahkan Printer `SLAVE`:** pilih **Role** `SLAVE (Station)`, pilih **Station** (`KITCHEN`, `BAR`, atau `CHECKER`), isi IP statis printer station dan port `9100`, centang **Auto-Cut** dan **Fallback ke Master**, lalu klik **Simpan Printer**.
+3. **Uji Koneksi:** klik **Test Print** pada tiap printer dan periksa tabel **Riwayat Print Job**:
+   - `SENT` — tiket terkirim langsung ke printer target.
+   - `FALLBACK_MASTER` — printer `SLAVE` tidak terjangkau, tiket dialihkan ke `MASTER`.
+   - `QUEUED` — masuk antrian (normal untuk koneksi non-LAN: `USB`, `BLUETOOTH`, `BROWSER`).
+   - `FAILED` — koneksi gagal; periksa IP, port, jaringan LAN, atau kolom **Catatan**.
+
+### Ketentuan Koneksi Printer LAN
+- Wajib menggunakan **alamat IP langsung** (misalnya `192.168.1.50`), bukan hostname/domain.
+- Port yang diizinkan: **`9100`**, **`9101`**, atau **`9102`**.
+- Alamat IP *loopback* (`127.0.0.1`), *unspecified*, *link-local*, dan *multicast* ditolak oleh validasi keamanan backend.
+- Gunakan **IP Statis / DHCP Reservation** pada router dan pastikan PC utama (`pos-backend.exe`) dapat menjangkau jaringan LAN printer tersebut.
+
+---
+
 ## Pembuatan Akun & Hak Akses (Role)
 
 Mode produksi tidak menyertakan akun bawaan (`ENABLE_DEV_SEED=false`). Seluruh akun dibuat secara mandiri:
@@ -306,3 +331,9 @@ Reverside-POS/
 
 - Seluruh secret (`.env*`, `reverside.conf`), *private signing key*, dan *backup dump* dikecualikan melalui `.gitignore`.
 - Konfigurasi produksi menerapkan prinsip *fail-closed*: backend menolak start apabila secret/password default masih digunakan atau `ENABLE_DEV_SEED=true` pada `APP_ENV=production`.
+
+---
+
+## Lisensi
+
+Proyek ini dirilis di bawah **MIT License** — hak cipta **© 2026 Muhammad Ramadhan**. Lihat berkas [LICENSE](LICENSE) untuk ketentuan lengkap.
