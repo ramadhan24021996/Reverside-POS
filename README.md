@@ -4,41 +4,40 @@
 
 # Reverside POS
 
-**Sistem Point of Sale (POS) Modern untuk Kafe & Restoran**
+**Sistem Point of Sale (POS) Multi-Outlet untuk Kafe & Restoran**
 
-Aplikasi POS *full-stack* siap multi-outlet yang dibangun dengan **Rust/Axum**, **React 18**, **PostgreSQL 16**, dan **Tauri v2 Desktop**.
+Dibangun dengan **Rust/Axum**, **React 18**, **PostgreSQL 16**, dan **Tauri v2 Desktop**.
 
 ![Rust](https://img.shields.io/badge/Backend-Rust%20%2F%20Axum-orange?style=flat-square&logo=rust)
 ![React](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178C6?style=flat-square&logo=react)
 ![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL%2016-336791?style=flat-square&logo=postgresql)
 ![Tauri](https://img.shields.io/badge/Desktop-Tauri%20v2-FFC131?style=flat-square&logo=tauri)
 ![Docker](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?style=flat-square&logo=docker)
-![Status](https://img.shields.io/badge/Status-Siap%20Uji%20Produksi-brightgreen?style=flat-square)
 
 </div>
 
-> **Catatan Integrasi:** Pembayaran elektronik (**QRIS / Midtrans Core API v2**) dan notifikasi WhatsApp (**GOWA v10.7.0**) berjalan aman di **Mode Sandbox** secara bawaan. Mode `sandbox` WhatsApp tetap terkunci sampai proses pairing & verifikasi *opt-out* selesai dilakukan.
+> **Catatan Integrasi:** Pembayaran elektronik (**QRIS / Midtrans Core API v2**) dan notifikasi WhatsApp (**GOWA v10.7.0**) berjalan pada **Mode Sandbox** secara bawaan hingga kredensial produksi diaktifkan.
 
 ---
 
-## ✨ Fitur Utama
+## Fitur Utama
 
 | Modul | Kemampuan |
 |---|---|
-| **POS Kasir & Keranjang** | Pencarian menu cepat, modifier (ukuran, gula, topping), `DINE_IN` (kunci meja), `TAKEAWAY`, dan `ONLINE` (`Web`, `GoFood`, `GrabFood`, `ShopeeFood`, `WhatsApp` + referensi order eksternal) |
-| **Setup Awal Otomatis** | Saat database masih bersih (`ENABLE_DEV_SEED=false`), layar **Setup Awal** otomatis muncul untuk membuat identitas toko & akun `SUPER_ADMIN` pertama, lalu terkunci otomatis (`HTTP 409`) |
-| **Layar Dapur & Bar (KDS / BDS)** | Routing tiket *real-time* melalui Server-Sent Events (SSE) terisolasi per `outlet_id` dengan tiket sekali pakai, menampilkan channel, `Ref:` online (bila ada), dan nama pembuat order |
-| **Pembayaran & Rekonsiliasi** | Perhitungan desimal presisi (`rust_decimal`), pembayaran `CASH` idempoten (*reuse* key saat retry), `QRIS` Midtrans Core API v2, cek status / batalkan QR, verifikasi webhook SHA-512 *constant-time*, refund penuh/parsial, *blind cash count* tutup shift, serta struk *immutable* dengan nama kasir, channel, dan `Ref:` |
-| **Inventori, Resep & Master Data** | CRUD lengkap (edit/hapus dengan soft-delete & proteksi relasi) untuk Kategori, Produk, Modifier Group/Option, Area, Meja, Bahan Baku, dan Supplier; resep/HPP, opname stok, dan peringatan stok menipis |
-| **Printer Thermal ESC/POS** | Format struk & tiket dapur/bar (58mm/80mm, *auto-cut*, pembuka laci kasir khusus `CASH`, channel, `Ref:`, nama staf, jam WIB tanpa UUID), antrean otomatis (`print_jobs`), validasi anti-SSRF LAN, edit/hapus printer, dan *failover* otomatis `SLAVE → MASTER` |
-| **Multi-Outlet & Branding Dinamis** | Seluruh query, audit log, outbox, dan stream SSE terisolasi per `outlet_id`; laporan konsisten WIB (`Asia/Jakarta`); nama toko & telepon di **Pengaturan → Identitas Outlet** tampil langsung di sidebar di bawah **Reverside POS** |
-| **Pengalaman Pengguna Modern** | Mode **Terang / Gelap**, sidebar dapat dilipat, animasi umpan balik transaksi (`ActionFeedbackOverlay`), dan tampilan responsif |
-| **Aplikasi Desktop (Tauri v2)** | Installer ringan (`.exe`/`.msi`, `.deb`, `.rpm`, `.AppImage`), tombol **Pengaturan Server** langsung di layar login (tanpa rebuild saat ganti domain/IP), dan dukungan *auto-updater* bertanda tangan |
-| **Keamanan & Keandalan** | Hash password Argon2id, sesi berbasis database, RBAC 8 role, validasi produksi *fail-closed*, *rate limiting* login/admin/pembayaran, *transactional outbox*, dan container backend terhardening (`cap_drop: [ALL]`, `read_only: true`) |
+| **POS Kasir & Keranjang** | Pencarian menu cepat, modifier (ukuran, gula, topping), `DINE_IN` (kunci meja), `TAKEAWAY`, dan `ONLINE` (`Web`, `GoFood`, `GrabFood`, `ShopeeFood`, `WhatsApp` beserta referensi order eksternal) |
+| **Setup Awal Otomatis** | Pada database kosong (`ENABLE_DEV_SEED=false`), wizard **Setup Awal** membuat identitas outlet dan akun `SUPER_ADMIN` pertama, lalu mengunci endpoint setup secara permanen (`HTTP 409`) |
+| **Layar Dapur & Bar (KDS / BDS)** | Distribusi tiket *real-time* melalui Server-Sent Events (SSE) terisolasi per `outlet_id` dengan tiket sekali pakai, menampilkan channel, referensi order online, dan nama staf |
+| **Pembayaran & Rekonsiliasi** | Kalkulasi presisi desimal (`rust_decimal`), pembayaran `CASH` idempoten, `QRIS` Midtrans Core API v2, cek status / kedaluwarsa QR, verifikasi webhook SHA-512 *constant-time*, refund penuh/parsial, *blind cash count* tutup shift, dan struk *immutable* |
+| **Email Native SMTP** | Pengiriman struk digital langsung dari backend Rust (`lettre` + `rustls`, tanpa OpenSSL) dengan konfigurasi lewat UI **Pengaturan → Email SMTP** atau fallback `.env` (`SMTP_*`), mendukung `STARTTLS`/`TLS`/`NONE` dan uji kirim email |
+| **Inventori, Resep & Master Data** | CRUD lengkap (*soft-delete* & proteksi relasi) untuk Kategori, Produk, Modifier Group/Option, Area, Meja, Bahan Baku, dan Supplier; resep/HPP berversi, opname stok, dan peringatan stok menipis |
+| **Printer Thermal ESC/POS** | Format struk dan tiket dapur/bar (`58mm`/`80mm`, *auto-cut*, pembuka laci kasir khusus `CASH`, jam WIB tanpa UUID internal), antrean `print_jobs`, validasi anti-SSRF LAN, dan *failover* otomatis `SLAVE → MASTER` |
+| **Multi-Outlet & Branding Dinamis** | Seluruh query, audit log, outbox, dan stream SSE terisolasi per `outlet_id`; pelaporan konsisten zona waktu `Asia/Jakarta` (WIB); nama dan telepon outlet tampil dinamis pada sidebar |
+| **Aplikasi Desktop (Tauri v2)** | Installer Windows all-in-one (`.exe`/`.msi` mem-bundle `pos-backend.exe` dan PostgreSQL 16 Portable tanpa Docker/WSL) maupun mode klien; mendukung peralihan **Server Lokal / Klien**, opsi **LAN / VPN**, dan *auto-updater* bertanda tangan |
+| **Keamanan & Keandalan** | Hash password Argon2id, sesi berbasis database, RBAC 8 role, validasi produksi *fail-closed*, *rate limiting* berlapis, *transactional outbox*, dan container backend terhardening (`cap_drop: [ALL]`, `read_only: true`) |
 
 ---
 
-## 🖥 Tampilan Dashboard
+## Tampilan Aplikasi
 
 **Dashboard Operasional — Mode Terang**
 ![Dashboard Reverside POS Mode Terang](docs/assets/dashboard-light.png)
@@ -49,104 +48,109 @@ Aplikasi POS *full-stack* siap multi-outlet yang dibangun dengan **Rust/Axum**, 
 **POS Kasir / Order — Multi-Channel (`DINE_IN` · `TAKEAWAY` · `ONLINE`)**
 ![POS Kasir Reverside POS Online Order](docs/assets/pos-cashier-online.png)
 
-### Ringkasan Menu & Role
+### Ringkasan Modul & Akses
 
-| Grup | Menu | Fungsi Utama | Role Utama |
+| Grup | Menu | Fungsi Utama | Role |
 |---|---|---|---|
-| **Ringkasan** | **Dashboard** | KPI omzet hari ini, order aktif, okupansi meja, stok menipis, antrean KDS/BDS, ringkasan pembayaran, dan produk terlaris (auto-refresh SSE). | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
-| **Operasional Depan** | **POS Kasir / Order** | Pencarian menu, filter kategori, modifier, catatan item, 3 tipe order (`DINE_IN`, `TAKEAWAY`, `ONLINE`), checkout `CASH` / `QRIS`. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
-| | **Daftar Order** | Filter status, tambah/batal item satuan (dengan alasan wajib), kirim item ke dapur/bar, diskon teraudit, *redeem* poin member, cek/batalkan QRIS, dan pelunasan. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
-| | **Meja & Area** | Tambah/edit/hapus area dan meja, ubah status meja, serta pindah order antar meja. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `WAITER` |
-| | **Pelanggan** | Direktori pelanggan (nama, nomor telepon, email, persetujuan notifikasi, catatan). | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
-| **Persiapan** | **Kitchen Display (KDS)** | Antrean makanan *real-time*; ubah status (`QUEUED → PREPARING → READY`). | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `KITCHEN` |
-| | **Bar Display (BDS)** | Antrean minuman *real-time* untuk station `BAR`. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `BAR` |
-| **Katalog** | **Menu & Modifier** | Tambah/edit/hapus kategori & produk, kelola Modifier Group/Option, dan pasangkan modifier ke produk. | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
-| | **Resep & HPP** | Kelola resep berversi (BOM) per produk dengan estimasi HPP dan integrasi pengurangan stok otomatis. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
-| **Keuangan** | **Pembayaran** | Riwayat transaksi `CASH` & elektronik (`QRIS`/`DEBIT`/`CREDIT`), cek status, kedaluwarsa manual, dan refund parsial/penuh. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
-| | **Shift Kasir** | Buka shift, catat kas masuk/keluar, tutup shift dengan selisih kas, dan persetujuan manager. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
-| | **Struk** | Arsip struk *immutable* (CSS thermal `58mm`/`80mm`) dengan penghitung & alasan cetak ulang. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
-| **Inventori** | **Stok & Mutasi** | Tambah/edit/hapus bahan baku, satuan, saldo stok, penyesuaian manual, peringatan stok menipis, dan opname. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
-| | **Supplier & PO** | Tambah/edit/hapus supplier dan catat penerimaan pembelian untuk menambah stok otomatis. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
-| **Loyalitas & Laporan** | **Member & Poin** | Daftar member, lihat buku besar poin (*earn/redeem*), dan penyesuaian (*adjust*) poin manual dengan alasan wajib. | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
-| | **Laporan** | Laporan penjualan, performa menu, rincian metode bayar, dan void/refund. | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
-| **Administrasi** | **User & Role** | Tambah user, ubah role (RBAC 8 role), nonaktifkan akun, dan reset password (mencabut sesi lama otomatis). | `SUPER_ADMIN`, `OWNER` |
-| | **Audit Log** | Jejak audit permanen untuk login, diskon, pembatalan, refund, cetak ulang, persetujuan shift, dan perubahan pengaturan. | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
-| | **WhatsApp Gateway** | Status sandbox GOWA, konfigurasi perangkat, event notifikasi, uji kirim, log pengiriman, dan retry *dead-letter*. | `SUPER_ADMIN`, `OWNER`, `MANAGER` *(baca)* |
-| | **Printer Hub** | Atur **1 printer `MASTER`** (struk kasir & failover) dan beberapa printer **`SLAVE`** (`KITCHEN`, `BAR`, `CHECKER`), `LAN` (`IP:9100`) / `USB`, lebar `58mm`/`80mm`, *auto-cut*, cash drawer, `Test Print`, dan riwayat print job. | `SUPER_ADMIN`, `OWNER` |
-| | **Pengaturan** | Ubah **Identitas Outlet**, **PPN/Service Charge**, pemicu pengurangan stok (`PAYMENT_SUCCEEDED` / `ORDER_SUBMITTED`), dan kebijakan stok minus (`WARN` / `BLOCK` / `ALLOW`). | `SUPER_ADMIN`, `OWNER` |
+| **Ringkasan** | **Dashboard** | KPI omzet harian, order aktif, okupansi meja, stok menipis, antrean KDS/BDS, ringkasan pembayaran, dan produk terlaris | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| **Operasional Depan** | **POS Kasir / Order** | Katalog menu, filter kategori, modifier, catatan item, order `DINE_IN` / `TAKEAWAY` / `ONLINE`, checkout `CASH` / `QRIS` | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
+| | **Daftar Order** | Filter status, tambah/batal item satuan beralasan wajib, kirim ke dapur/bar, diskon teraudit, *redeem* poin, cek/batalkan QRIS, pelunasan | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
+| | **Meja & Area** | Kelola area dan meja, ubah status meja, serta pindah order antar meja | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `WAITER` |
+| | **Pelanggan** | Direktori pelanggan, kontak, persetujuan notifikasi, dan catatan | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER`, `WAITER` |
+| **Persiapan** | **Kitchen Display (KDS)** | Antrean makanan *real-time* (`QUEUED → PREPARING → READY`) | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `KITCHEN` |
+| | **Bar Display (BDS)** | Antrean minuman *real-time* untuk station `BAR` | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `BAR` |
+| **Katalog** | **Menu & Modifier** | CRUD kategori, produk, Modifier Group/Option, dan pemetaan modifier ke produk | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| | **Resep & HPP** | Resep berversi (BOM) per produk dengan estimasi HPP dan pemotongan stok otomatis | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
+| **Keuangan** | **Pembayaran** | Riwayat transaksi `CASH` & elektronik, cek status, kedaluwarsa manual, dan refund parsial/penuh | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| | **Shift Kasir** | Buka shift, kas masuk/keluar, *blind cash count* tutup shift, dan persetujuan manager | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| | **Struk** | Arsip struk *immutable* (`58mm`/`80mm`), cetak ulang teraudit, dan kirim struk via email | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| **Inventori** | **Stok & Mutasi** | CRUD bahan baku, satuan, saldo stok, penyesuaian manual, peringatan stok minimum, dan opname | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
+| | **Supplier & PO** | CRUD supplier dan penerimaan barang untuk penambahan stok otomatis | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `INVENTORY` |
+| **Loyalitas & Laporan** | **Member & Poin** | Manajemen member, buku besar poin (*earn/redeem*), dan penyesuaian poin beralasan wajib | `SUPER_ADMIN`, `OWNER`, `MANAGER`, `CASHIER` |
+| | **Laporan** | Laporan penjualan, performa menu, rincian metode bayar, dan void/refund | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| **Administrasi** | **User & Role** | Manajemen akun, RBAC 8 role, aktivasi/nonaktivasi, dan reset password (mencabut sesi aktif) | `SUPER_ADMIN`, `OWNER` |
+| | **Audit Log** | Jejak audit permanen atas login, diskon, void, refund, cetak ulang, shift, dan perubahan konfigurasi | `SUPER_ADMIN`, `OWNER`, `MANAGER` |
+| | **WhatsApp Gateway** | Status sandbox GOWA, konfigurasi perangkat, event notifikasi, log pengiriman, dan retry *dead-letter* | `SUPER_ADMIN`, `OWNER`, `MANAGER` *(baca)* |
+| | **Printer Hub** | Konfigurasi 1 printer `MASTER` dan beberapa `SLAVE` (`KITCHEN`, `BAR`, `CHECKER`), `LAN` (`IP:9100`) / `USB`, `Test Print`, dan riwayat job cetak | `SUPER_ADMIN`, `OWNER` |
+| | **Pengaturan** | Identitas outlet, PPN/service charge, kebijakan stok, dan konfigurasi **Email SMTP** beserta uji kirim | `SUPER_ADMIN`, `OWNER` |
 
 ---
 
-## 🔁 Setup Multi-Perangkat (`MASTER`–`SLAVE`) & Printer Hub
-
-```mermaid
-flowchart LR
-    S1["PC Kasir (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M["Server / PC MASTER"]
-    S2["PC Kasir 2 / Waiter (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M
-    S3["Layar Dapur KDS (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M
-    S4["Layar Bar BDS (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M
-    M --> API["pos-backend (:8080)"]
-    API --> DB["PostgreSQL 16 (Internal, Port 5432 Tertutup)"]
-    API --> PM["Printer MASTER (Kasir / Failover)"]
-    API --> PS["Printer SLAVE (Dapur / Bar / Checker)"]
-```
-
-- **1 Perangkat (Standalone):** jalankan backend Docker di PC utama, buka aplikasi desktop Reverside POS (Tauri), dan atur printer melalui menu **Printer Hub**.
-- **Multi-Perangkat di LAN / NetBird:** perangkat lain (`Kasir 2`, `Waiter`, `KDS`, `BDS`) **tidak perlu Docker atau database lokal** — cukup install aplikasi `.exe`/`.msi`, klik **Pengaturan Server**, lalu arahkan ke `http://IP_SERVER:8080` (dengan `BACKEND_BIND=0.0.0.0` di `.env` server) atau `https://pos.namatoko.com`.
-- **Failover Printer:** bila printer `SLAVE` (`KITCHEN`/`BAR`/`CHECKER`) gagal dijangkau, job cetak otomatis dialihkan ke printer `MASTER` jika opsi `fallback_to_master` aktif.
-
----
-
-## 🏗 Arsitektur Sistem
+## Arsitektur Sistem
 
 ```mermaid
 flowchart LR
     Client["Aplikasi Desktop (Tauri v2 .exe/.msi)"] -->|HTTPS / REST + SSE| Caddy["Caddy HTTPS (Opsional Production / Webhook)"]
     Caddy --> BE["POS Backend (Rust / Axum :8080)"]
-    BE --> PG["PostgreSQL 16 (Jaringan Internal)"]
+    BE --> PG["PostgreSQL 16 (Internal)"]
     BE -->|Transactional Outbox| Worker["Notification Worker"]
     Worker -->|HTTP Internal| GOWA["GOWA v10.7.0 (SQLite Terisolasi)"]
     BE -->|Core API v2| Midtrans["Midtrans QRIS"]
+    BE -->|Native SMTP / rustls| SMTP["Server SMTP"]
     Midtrans -->|Webhook SHA-512| BE
 ```
 
+### Topologi Multi-Perangkat & Printer Hub
+
+```mermaid
+flowchart LR
+    S1["PC Kasir Utama (Tauri)"] -->|LAN / VPN / HTTPS| M["Server / Mode Server Lokal"]
+    S2["PC Kasir 2 / Waiter (Tauri)"] -->|LAN / VPN / HTTPS| M
+    S3["Layar Dapur KDS (Tauri)"] -->|LAN / VPN / HTTPS| M
+    S4["Layar Bar BDS (Tauri)"] -->|LAN / VPN / HTTPS| M
+    M --> API["pos-backend (:8080)"]
+    API --> DB["PostgreSQL 16 (Port Tertutup)"]
+    API --> PM["Printer MASTER (Kasir / Failover)"]
+    API --> PS["Printer SLAVE (Dapur / Bar / Checker)"]
+```
+
+- **Standalone (1 PC):** gunakan installer Windows all-in-one; database PostgreSQL 16 Portable (`%LOCALAPPDATA%\ReversidePOS\pgdata`) dan `pos-backend.exe` dikelola otomatis oleh aplikasi desktop.
+- **Multi-Perangkat (LAN / VPN):** PC utama mengaktifkan opsi *Izinkan akses LAN / NetBird* (atau menjalankan server Docker dengan `BACKEND_BIND=0.0.0.0`); perangkat lain memilih **Mode Klien (Server Lain)** dan mengarah ke `http://IP_SERVER:8080` atau `https://pos.namatoko.com`.
+- **Failover Printer:** apabila printer `SLAVE` tidak terjangkau, job cetak otomatis dialihkan ke printer `MASTER` bila `fallback_to_master` diaktifkan.
+
 ---
 
-## 🛠 Teknologi
+## Teknologi
 
-- **Backend:** Rust, Axum 0.7, Tokio, SQLx 0.8, `rust_decimal`, Argon2id, Tracing
+- **Backend:** Rust, Axum 0.7, Tokio, SQLx 0.8, `rust_decimal`, Argon2id, `lettre` (Native SMTP + rustls), Tracing
 - **Frontend:** React 18, TypeScript, Vite, Tailwind CSS (Atomic Design)
-- **Desktop:** Tauri v2 (`tauri-plugin-updater`, `tauri-plugin-process`)
-- **Database:** PostgreSQL 16 (`postgres:16-alpine`), migrasi otomatis SQLx non-destruktif
-- **Reverse Proxy Production:** Caddy 2 (HTTPS Let's Encrypt otomatis)
-- **Testing:** Cargo unit tests (`53`), Vitest + Testing Library (`15`), Playwright E2E (`3`)
+- **Desktop:** Tauri v2 (`tauri-plugin-updater`, `tauri-plugin-process`, opsi bundel `pos-backend.exe` + PostgreSQL 16 Portable)
+- **Database:** PostgreSQL 16 (`postgres:16-alpine` untuk Docker / EDB Portable untuk installer Windows), migrasi otomatis SQLx non-destruktif
+- **Reverse Proxy:** Caddy 2 (HTTPS Let's Encrypt otomatis untuk server produksi)
+- **Pengujian:** Cargo unit tests, Vitest + Testing Library, Playwright E2E
 
 ---
 
-## 🚀 Instalasi Cepat
+## Instalasi & Deployment
 
-### Opsi 1 — Production Online (1 File Konfigurasi `reverside.conf`)
+### Opsi 1 — Installer Windows All-in-One
 
-Cocok untuk **VPS Ubuntu** atau server Linux agar bisa diakses dari mana saja lewat HTTPS:
+1. Unduh installer `.exe` atau `.msi` terbaru dari [GitHub Releases](https://github.com/ramadhan24021996/Reverside-POS/releases/latest) atau build melalui GitHub Actions (`bundle_local_server = true`).
+2. Jalankan installer hingga selesai.
+3. Pada pembukaan pertama, aplikasi otomatis menginisialisasi PostgreSQL 16 Portable dan `pos-backend.exe` di `%LOCALAPPDATA%\ReversidePOS`, lalu menampilkan layar **Setup Awal** untuk pembuatan outlet dan akun `SUPER_ADMIN`.
+4. Data dan konfigurasi tersimpan di `%LOCALAPPDATA%\ReversidePOS` sehingga tetap aman saat pembaruan versi installer.
+
+### Opsi 2 — Server Produksi (Linux / Docker Compose)
+
+Gunakan `reverside.conf` sebagai berkas konfigurasi tunggal:
 
 ```bash
 git clone https://github.com/ramadhan24021996/Reverside-POS.git
 cd Reverside-POS
 cp reverside.conf.example reverside.conf
-nano reverside.conf    # cukup isi DOMAIN=pos.namatoko.com (Midtrans/GOWA opsional)
+nano reverside.conf    # isi DOMAIN=pos.namatoko.com (Midtrans/GOWA opsional)
 bash setup-prod.sh
 ```
 
-Script `setup-prod.sh` otomatis:
-- Membuat network Docker `pos_gowa_internal` jika belum ada.
-- Menghasilkan `.env`, `.env.gowa`, dan `.env.midtrans` (mode `600`) dengan secret acak kuat (`APP_ENV=production`, `ENABLE_DEV_SEED=false`, `COOKIE_SECURE=true`).
-- Menjalankan Docker Compose + **Caddy HTTPS otomatis** (SSL Let's Encrypt) jika `DOMAIN` diisi.
-- Memasang cron backup harian PostgreSQL (`scripts/backup_postgres.sh`).
-- Menampilkan layar **Setup Awal** saat aplikasi Desktop pertama kali terhubung ke `https://pos.namatoko.com` untuk membuat nama toko dan akun Super Admin pertama.
+`setup-prod.sh` menjalankan langkah berikut secara otomatis:
+- Membuat network Docker `pos_gowa_internal` apabila belum tersedia.
+- Menghasilkan `.env`, `.env.gowa`, dan `.env.midtrans` (izin `600`) dengan secret acak kuat (`APP_ENV=production`, `ENABLE_DEV_SEED=false`, `COOKIE_SECURE=true`).
+- Menjalankan Docker Compose beserta **Caddy HTTPS otomatis** (Let's Encrypt) apabila `DOMAIN` diisi.
+- Memasang jadwal backup harian PostgreSQL (`scripts/backup_postgres.sh`).
 
-> **Jika memakai Mini PC di toko (tanpa IP publik):** biarkan `DOMAIN` kosong di `reverside.conf` (`BACKEND_BIND=0.0.0.0` otomatis aktif), lalu hubungkan aplikasi Desktop via LAN/NetBird (`http://IP_SERVER:8080`) atau hubungkan `http://127.0.0.1:8080` lewat **Cloudflare Tunnel** untuk akses HTTPS & webhook Midtrans.
+> Untuk deployment lokal tanpa IP publik, kosongkan `DOMAIN` pada `reverside.conf` (`BACKEND_BIND=0.0.0.0`) dan hubungkan klien desktop melalui LAN/VPN (`http://IP_SERVER:8080`) atau **Cloudflare Tunnel**.
 
-### Opsi 2 — Lokal / Development
+### Opsi 3 — Pengembangan Lokal (Docker)
 
 **Linux / macOS:**
 ```bash
@@ -155,14 +159,12 @@ cd Reverside-POS
 chmod +x setup.sh && ./setup.sh
 ```
 
-**Windows (Docker Desktop + WSL 2, lewat PowerShell):**
+**Windows (PowerShell, Docker Desktop + WSL 2):**
 ```powershell
 git clone https://github.com/ramadhan24021996/Reverside-POS.git
 cd Reverside-POS
 .\setup.ps1
 ```
-
-> **Catatan data demo:** Data contoh (`Kopi Senja & Kitchen`, menu, meja, stok, member) telah dipisahkan ke `backend/seeds/dev_demo_data.sql` dan **hanya dimuat jika `ENABLE_DEV_SEED=true`**. Pada instalasi produksi (`ENABLE_DEV_SEED=false`), database dimulai bersih hanya dengan data referensi wajib (role, permission, satuan, station).
 
 ### Endpoint Layanan
 | Layanan | URL Lokal |
@@ -173,111 +175,109 @@ cd Reverside-POS
 
 ---
 
-## 🖥 Aplikasi Desktop (Tauri v2)
+## Aplikasi Desktop (Tauri v2)
 
-### Unduh Installer Windows (`.exe` / `.msi`)
 [![Unduh Installer Windows](https://img.shields.io/badge/Unduh-Installer%20Windows%20(.exe%20%2F%20.msi)-0078D6?style=for-the-badge&logo=windows)](https://github.com/ramadhan24021996/Reverside-POS/releases/latest)
 
-### Build Installer Windows via GitHub Actions *(Direkomendasikan)*
-Tidak perlu install Rust atau Visual Studio di PC Anda:
-1. Buka tab **Actions** di repo GitHub.
-2. Pilih **Build Windows Desktop (Tauri)** → **Run workflow**.
-3. Isi `api_base_url` (opsional, misalnya `https://pos.namatoko.com` atau `http://100.100.10.95:8080`) dan `release_tag` (opsional, mis. `v1.0.0`) untuk menerbitkan ke **Releases**.
-4. Unduh `.exe` (NSIS) atau `.msi` dari **Releases** atau artifact workflow.
+### Build Installer Windows melalui GitHub Actions
+1. Buka tab **Actions** pada repositori GitHub.
+2. Pilih workflow **Build Windows Desktop (Tauri)** → **Run workflow**.
+3. Parameter yang tersedia:
+   - `bundle_local_server`: `true` *(bawaan)* untuk installer all-in-one (`pos-backend.exe` + PostgreSQL 16 Portable + DLL runtime VC++), atau `false` untuk installer klien tipis.
+   - `api_base_url`: alamat server bawaan untuk mode klien (misalnya `https://pos.namatoko.com` atau `http://192.168.1.10:8080`).
+   - `release_tag`: opsional (misalnya `v1.1.0`) untuk menerbitkan artefak ke **Releases**.
 
-### Mengubah Alamat Server Tanpa Rebuild
-Di layar login aplikasi Windows (`.exe`/`.msi`), klik tombol **Pengaturan Server**, masukkan alamat server (mis. `https://pos.namatoko.com` atau `http://100.100.10.95:8080`), klik **Tes Koneksi**, lalu **Simpan**.
+### Pengaturan Mode & Alamat Server
+Pada layar login aplikasi desktop, klik **Pengaturan Server** untuk beralih antara **Server Lokal (PC Ini)** *(dengan opsi akses LAN/VPN)* dan **Klien (Server Lain)** tanpa perlu melakukan *build* ulang.
 
-Panduan lengkap desktop & *auto-updater* ada di [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md).
-
----
-
-## 👤 Akun Demo (Khusus Development)
-
-Hanya aktif saat **`ENABLE_DEV_SEED=true`**. Password default semua akun demo: **`demo1234`**.
-
-> ⚠️ **Peringatan Keamanan:** Untuk production, gunakan `ENABLE_DEV_SEED=false` dan buat akun asli melalui layar **Setup Awal**.
-
-| Username | Role | Cakupan |
-|---|---|---|
-| `admin` | `SUPER_ADMIN` | Administrasi sistem penuh |
-| `owner` | `OWNER` | Dashboard, laporan, pengaturan outlet, integrasi |
-| `manager` | `MANAGER` | Operasional harian, refund, persetujuan shift |
-| `kasir` | `CASHIER` | POS checkout, pembayaran, shift, struk |
-| `waiter` | `WAITER` | Meja dan order dine-in |
-| `kitchen` | `KITCHEN` | Kitchen Display System (KDS) |
-| `bar` | `BAR` | Bar Display System (BDS) |
-| `inventory` | `INVENTORY` | Bahan baku, opname, supplier, resep |
+Dokumentasi lanjutan tersedia di [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md).
 
 ---
 
-## 🧪 Pengujian & Verifikasi
+## Pembuatan Akun & Hak Akses (Role)
+
+Mode produksi tidak menyertakan akun bawaan (`ENABLE_DEV_SEED=false`). Seluruh akun dibuat secara mandiri:
+
+1. **Akun Pertama (`SUPER_ADMIN`):** dibuat melalui layar **Setup Awal** saat aplikasi pertama kali diakses (identitas outlet, username, nama lengkap, email opsional, dan password minimal 8 karakter). Setelah berhasil, endpoint setup terkunci permanen (`HTTP 409`).
+2. **Akun Staf:** dikelola oleh `SUPER_ADMIN` atau `OWNER` melalui **Administrasi → User & Role**, termasuk perubahan role, penonaktifan akun, dan reset password yang otomatis mencabut seluruh sesi lama.
+
+| Role | Cakupan Akses |
+|---|---|
+| `SUPER_ADMIN` | Administrasi sistem penuh (user, printer, SMTP, audit log, pengaturan) |
+| `OWNER` | Dashboard, laporan, pengaturan outlet, integrasi, manajemen user |
+| `MANAGER` | Operasional harian, diskon, void/refund, persetujuan selisih shift |
+| `CASHIER` | POS checkout, pembayaran, buka/tutup shift, cetak/email struk |
+| `WAITER` | Denah meja, pencatatan order dine-in/takeaway |
+| `KITCHEN` | Kitchen Display System (KDS) |
+| `BAR` | Bar Display System (BDS) |
+| `INVENTORY` | Bahan baku, resep/HPP, supplier, penerimaan barang, stok opname |
+
+---
+
+## Pengujian & Verifikasi
 
 ```bash
 # Unit test backend Rust (locked)
 docker run --rm -v "$(pwd)/backend:/app" -w /app rust:bookworm cargo test --lib --locked
 
-# Unit test & typecheck frontend
+# Unit test, typecheck, dan build frontend
 cd frontend
 npm test
 npx tsc --noEmit
+npm run build
 
 # E2E browser test (Playwright Chromium)
-cd frontend
 npx playwright test
 ```
 
-| Suite Pengujian | Hasil Terverifikasi |
+| Suite Pengujian | Status |
 |---|---|
-| Unit test Rust (`cargo test --lib --locked`) | `53 / 53 LULUS` |
-| Unit & komponen Frontend (Vitest + Testing Library) | `15 / 15 LULUS` |
-| Live API & Nginx Proxy Smoke Test | `11 / 11 LULUS` |
-| E2E Browser (Playwright Chromium) | `3 / 3 LULUS` |
+| Unit test Rust backend (`cargo test --lib --locked`) | `58 / 58 Lulus` |
+| Unit & lifecycle test Tauri (`local_server.rs`) | `6 / 6 Lulus` |
+| Unit & komponen Frontend (Vitest + Testing Library) | `19 / 19 Lulus` |
+| Production build Frontend (`tsc && vite build`) | `Lulus` |
+| Validasi parser PowerShell CI (`build-windows.yml`) | `5 / 5 Lulus` |
+| E2E Browser (Playwright Chromium) | `3 / 3 Lulus` |
 
 ---
 
-## 📂 Struktur Proyek
+## Struktur Proyek
 
 ```text
 Reverside-POS/
-├── backend/                  # API Rust/Axum, service printing, migrasi SQLx
-│   ├── migrations/           # Skema & data referensi wajib (tanpa data demo)
-│   └── seeds/                # dev_demo_data.sql (hanya saat ENABLE_DEV_SEED=true)
-├── frontend/                 # React 18 SPA (Atomic Design) + Vitest + Playwright
-│   └── src-tauri/            # Wrapper desktop Tauri v2 & plugin updater
-├── .github/workflows/        # CI build installer Windows Tauri
-├── scripts/                  # Script monitor & utilitas operasional
-├── docs/                     # Dokumentasi arsitektur, keamanan, & panduan production
-├── reverside.conf.example    # Template konfigurasi tunggal production
-├── .env.staging.example      # Template environment staging terisolasi
-├── setup-prod.sh             # Script auto-setup production (Linux/VPS)
-├── Caddyfile                 # Reverse proxy HTTPS otomatis (Let's Encrypt)
-├── Caddyfile.staging         # Reverse proxy Caddy untuk stack staging
-├── docker-compose.yml        # Stack utama (postgres, backend, frontend)
-├── docker-compose.prod.yml   # Override production (Caddy HTTPS + GOWA guard)
+├── backend/                   # API Rust/Axum, printing ESC/POS, Native SMTP (lettre), migrasi SQLx
+│   ├── migrations/            # Skema & data referensi wajib (0001–0009)
+│   └── seeds/                 # Seed opsional khusus development (ENABLE_DEV_SEED=true)
+├── frontend/                  # Aplikasi React 18 (Atomic Design) + Vitest + Playwright
+│   └── src-tauri/             # Wrapper Tauri v2, local_server.rs, & tauri.bundled.conf.json
+├── .github/workflows/         # CI build installer Windows Tauri
+├── scripts/                   # Skrip operasional, backup, dan monitoring
+├── docs/                      # Dokumentasi arsitektur, keamanan, & panduan deployment
+├── reverside.conf.example     # Template konfigurasi tunggal produksi
+├── .env.staging.example       # Template environment staging
+├── setup-prod.sh              # Otomasi deployment produksi (Linux/VPS)
+├── Caddyfile                  # Reverse proxy HTTPS otomatis (produksi)
+├── Caddyfile.staging          # Reverse proxy HTTPS otomatis (staging)
+├── docker-compose.yml         # Stack utama (postgres, backend via BACKEND_BIND)
+├── docker-compose.prod.yml    # Override produksi (Caddy HTTPS + GOWA guard)
 └── docker-compose.staging.yml # Stack staging terisolasi
 ```
 
 ---
 
-## 📚 Indeks Dokumentasi
+## Dokumentasi Terkait
 
-- **Laporan Audit Keamanan Mendalam:** [docs/DEEP_SECURITY_AUDIT_REPORT.md](docs/DEEP_SECURITY_AUDIT_REPORT.md)
-- **Panduan Perbaikan Production:** [docs/PRODUCTION_FIX_PLAN.md](docs/PRODUCTION_FIX_PLAN.md)
-- **Laporan Kesiapan Production:** [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md)
-- **Arsitektur & Tech Stack:** [docs/02-architecture-and-stack.md](docs/02-architecture-and-stack.md) · [docs/04-api-and-database-mapping.md](docs/04-api-and-database-mapping.md)
-- **Panduan Build Desktop Tauri:** [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md)
-- **Keamanan & Risiko:** [docs/06-risk-register-and-decisions.md](docs/06-risk-register-and-decisions.md)
-
----
-
-## 🔒 Keamanan
-
-- Seluruh secret (`.env*`, `reverside.conf`), *private signing key*, dan *backup dump* dikecualikan secara ketat melalui `.gitignore`.
-- Konfigurasi produksi menerapkan prinsip *fail-closed* — backend menolak berjalan jika masih menggunakan password/secret default atau `ENABLE_DEV_SEED=true` pada `APP_ENV=production`.
+- [Laporan Audit Keamanan Mendalam](docs/DEEP_SECURITY_AUDIT_REPORT.md)
+- [Panduan Perbaikan Production](docs/PRODUCTION_FIX_PLAN.md)
+- [Laporan Kesiapan Production](docs/PRODUCTION_READINESS.md)
+- [Arsitektur & Tech Stack](docs/02-architecture-and-stack.md)
+- [Pemetaan API & Database](docs/04-api-and-database-mapping.md)
+- [Panduan Build Desktop Tauri](docs/TAURI_DESKTOP_BUILD.md)
+- [Register Risiko & Keputusan Teknis](docs/06-risk-register-and-decisions.md)
 
 ---
 
-<div align="center">
-  <sub>Dibangun dengan fokus pada integritas transaksi, keamanan, dan keandalan operasional.</sub>
-</div>
+## Keamanan
+
+- Seluruh secret (`.env*`, `reverside.conf`), *private signing key*, dan *backup dump* dikecualikan melalui `.gitignore`.
+- Konfigurasi produksi menerapkan prinsip *fail-closed*: backend menolak start apabila secret/password default masih digunakan atau `ENABLE_DEV_SEED=true` pada `APP_ENV=production`.
