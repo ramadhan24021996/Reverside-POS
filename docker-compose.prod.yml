@@ -14,7 +14,7 @@ services:
     container_name: pos-caddy
     restart: unless-stopped
     depends_on:
-      frontend:
+      backend:
         condition: service_healthy
     environment:
       POS_DOMAIN: ${POS_DOMAIN}

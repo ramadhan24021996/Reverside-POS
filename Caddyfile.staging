@@ -1,11 +1,11 @@
-# Reverside POS — Caddy Reverse Proxy untuk Staging Terisolasi
+# Reverside POS — Caddy Reverse Proxy untuk Staging Backend API Terisolasi
 # Gunakan domain staging (mis. STAGING_DOMAIN=staging.pos.namatoko.com) atau biarkan default ":80" untuk lokal.
 
 {$STAGING_DOMAIN::80} {
 	encode gzip zstd
 
 	handle /api/v1/events/stream {
-		reverse_proxy staging_frontend:80 {
+		reverse_proxy staging_backend:8080 {
 			flush_interval -1
 			header_up X-Real-IP {remote_host}
 			header_up X-Forwarded-For {remote_host}
@@ -14,7 +14,7 @@
 	}
 
 	handle {
-		reverse_proxy staging_frontend:80 {
+		reverse_proxy staging_backend:8080 {
 			header_up X-Real-IP {remote_host}
 			header_up X-Forwarded-For {remote_host}
 			header_up X-Forwarded-Proto {scheme}

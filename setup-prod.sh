@@ -122,15 +122,15 @@ TAURI_ORIGINS="tauri://localhost,http://tauri.localhost,https://tauri.localhost"
 if [ -n "$DOMAIN" ]; then
   COOKIE_SECURE="true"
   CORS_ORIGINS="https://${DOMAIN},${TAURI_ORIGINS}"
-  FRONTEND_BIND="127.0.0.1"
+  BACKEND_BIND="127.0.0.1"
   POS_URL="https://${DOMAIN}"
 else
   COOKIE_SECURE="false"
-  CORS_ORIGINS="http://localhost:3000,http://127.0.0.1:3000,${TAURI_ORIGINS}"
-  FRONTEND_BIND="0.0.0.0"
-  POS_URL="http://localhost:3000"
-  echo "[PERINGATAN] DOMAIN kosong — mode LAN lokal HTTP (COOKIE_SECURE=false)."
-  echo "             Untuk akses publik online & webhook Midtrans, isi DOMAIN di '$CONF_FILE'."
+  CORS_ORIGINS="${TAURI_ORIGINS},http://localhost:5173,http://127.0.0.1:5173"
+  BACKEND_BIND="0.0.0.0"
+  POS_URL="http://IP_SERVER:8080"
+  echo "[PERINGATAN] DOMAIN kosong — mode LAN/VPN HTTP (COOKIE_SECURE=false, BACKEND_BIND=0.0.0.0)."
+  echo "             Untuk webhook Midtrans & akses HTTPS publik, isi DOMAIN di '$CONF_FILE'."
 fi
 
 # GOWA worker: hanya aktif jika GOWA_ENABLED=true dan GOWA_BASE_URL diisi
@@ -155,11 +155,9 @@ RUN_MIGRATIONS_ON_STARTUP=true
 ENABLE_DEV_SEED=false
 COOKIE_SECURE=${COOKIE_SECURE}
 ALLOW_LEGACY_SSE_QUERY_TOKEN=false
-VITE_SHOW_DEMO_ACCOUNTS=false
 PAYMENT_WEBHOOK_SECRET=${WH_SECRET}
 CORS_ALLOWED_ORIGINS=${CORS_ORIGINS}
-FRONTEND_BIND=${FRONTEND_BIND}
-FRONTEND_PORT=3000
+BACKEND_BIND=${BACKEND_BIND}
 BACKEND_PORT=8080
 POS_DOMAIN=${DOMAIN}
 GOWA_BASE_URL=${EFFECTIVE_GOWA_URL}
@@ -249,11 +247,11 @@ fi
 
 echo ""
 echo "=== Setup Production Selesai! ==="
-echo "Akses Aplikasi : ${POS_URL}"
+echo "Endpoint API   : ${POS_URL}"
 if [ -n "$DOMAIN" ] && [ -n "$MIDTRANS_SERVER_KEY" ]; then
   echo "Webhook Midtrans: https://${DOMAIN}/api/v1/webhooks/midtrans"
 fi
 echo "Langkah terakhir:"
-echo "  1. Buka ${POS_URL} di browser."
-echo "  2. Jika instalasi baru, selesaikan Setup Awal (buat nama toko & akun Super Admin pertama)."
-echo "  3. Pada aplikasi Windows (.exe/.msi), klik 'Pengaturan Server' di layar login lalu isi: ${POS_URL}"
+echo "  1. Buka aplikasi Desktop Reverside POS (.exe/.msi)."
+echo "  2. Klik 'Pengaturan Server' di layar login lalu isi: ${POS_URL}"
+echo "  3. Jika instalasi baru, selesaikan Setup Awal (buat nama toko & akun Super Admin pertama)."

@@ -78,7 +78,6 @@ echo "Menjalankan Docker Compose..."
 docker compose up -d --build
 echo ""
 echo "=== Selesai! ==="
-echo "Dashboard UI : http://localhost:3000"
 echo "Backend API  : http://localhost:8080/api/v1"
 echo "Health Check : http://localhost:8080/health"
-echo "Akun Demo    : admin / owner / kasir (password: demo1234 — ubah sebelum produksi)"
+echo "Desktop App  : Hubungkan aplikasi Reverside POS (.exe/.msi) ke http://IP_SERVER:8080 (set BACKEND_BIND=0.0.0.0 di .env untuk akses LAN/NetBird)"

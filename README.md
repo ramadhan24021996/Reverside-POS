@@ -81,19 +81,18 @@ Aplikasi POS *full-stack* siap multi-outlet yang dibangun dengan **Rust/Axum**, 
 
 ```mermaid
 flowchart LR
-    S1["Tablet / PC SLAVE (Kasir 2)"] -->|WiFi / LAN / HTTPS| M["Server / PC MASTER"]
-    S2["HP / Tablet SLAVE (Waiter)"] -->|WiFi / LAN / HTTPS| M
-    S3["Layar SLAVE (KDS Dapur)"] -->|WiFi / LAN / HTTPS| M
-    S4["Layar SLAVE (BDS Bar)"] -->|WiFi / LAN / HTTPS| M
+    S1["PC Kasir (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M["Server / PC MASTER"]
+    S2["PC Kasir 2 / Waiter (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M
+    S3["Layar Dapur KDS (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M
+    S4["Layar Bar BDS (Tauri .exe/.msi)"] -->|LAN / NetBird / HTTPS| M
     M --> API["pos-backend (:8080)"]
-    M --> WEB["pos-frontend (:3000)"]
     API --> DB["PostgreSQL 16 (Internal, Port 5432 Tertutup)"]
     API --> PM["Printer MASTER (Kasir / Failover)"]
     API --> PS["Printer SLAVE (Dapur / Bar / Checker)"]
 ```
 
-- **1 Perangkat (Standalone):** jalankan backend di PC utama, buka aplikasi desktop Reverside POS (Tauri), dan atur printer melalui menu **Printer Hub**.
-- **Multi-Perangkat di LAN:** perangkat lain (`Kasir 2`, `Waiter`, `KDS`, `BDS`) **tidak perlu Docker atau database lokal** — cukup buka browser ke `http://IP_SERVER:3000` atau gunakan aplikasi `.exe`/`.msi` lalu arahkan lewat tombol **Pengaturan Server** di layar login.
+- **1 Perangkat (Standalone):** jalankan backend Docker di PC utama, buka aplikasi desktop Reverside POS (Tauri), dan atur printer melalui menu **Printer Hub**.
+- **Multi-Perangkat di LAN / NetBird:** perangkat lain (`Kasir 2`, `Waiter`, `KDS`, `BDS`) **tidak perlu Docker atau database lokal** — cukup install aplikasi `.exe`/`.msi`, klik **Pengaturan Server**, lalu arahkan ke `http://IP_SERVER:8080` (dengan `BACKEND_BIND=0.0.0.0` di `.env` server) atau `https://pos.namatoko.com`.
 - **Failover Printer:** bila printer `SLAVE` (`KITCHEN`/`BAR`/`CHECKER`) gagal dijangkau, job cetak otomatis dialihkan ke printer `MASTER` jika opsi `fallback_to_master` aktif.
 
 ---
@@ -102,9 +101,8 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Client["Browser / Tauri v2 Desktop"] -->|HTTPS / REST + SSE| Caddy["Caddy HTTPS (Opsional Production)"]
-    Caddy --> FE["Nginx / React 18 SPA"]
-    FE -->|Proxy /api/v1| BE["POS Backend (Rust / Axum)"]
+    Client["Aplikasi Desktop (Tauri v2 .exe/.msi)"] -->|HTTPS / REST + SSE| Caddy["Caddy HTTPS (Opsional Production / Webhook)"]
+    Caddy --> BE["POS Backend (Rust / Axum :8080)"]
     BE --> PG["PostgreSQL 16 (Jaringan Internal)"]
     BE -->|Transactional Outbox| Worker["Notification Worker"]
     Worker -->|HTTP Internal| GOWA["GOWA v10.7.0 (SQLite Terisolasi)"]
@@ -144,9 +142,9 @@ Script `setup-prod.sh` otomatis:
 - Menghasilkan `.env`, `.env.gowa`, dan `.env.midtrans` (mode `600`) dengan secret acak kuat (`APP_ENV=production`, `ENABLE_DEV_SEED=false`, `COOKIE_SECURE=true`).
 - Menjalankan Docker Compose + **Caddy HTTPS otomatis** (SSL Let's Encrypt) jika `DOMAIN` diisi.
 - Memasang cron backup harian PostgreSQL (`scripts/backup_postgres.sh`).
-- Menampilkan layar **Setup Awal** saat pertama kali dibuka di `https://pos.namatoko.com` untuk membuat nama toko dan akun Super Admin pertama.
+- Menampilkan layar **Setup Awal** saat aplikasi Desktop pertama kali terhubung ke `https://pos.namatoko.com` untuk membuat nama toko dan akun Super Admin pertama.
 
-> **Jika memakai Mini PC di toko (tanpa IP publik):** biarkan `DOMAIN` kosong di `reverside.conf`, lalu hubungkan `http://127.0.0.1:3000` menggunakan **Cloudflare Tunnel** agar tetap bisa diakses dari luar toko dan printer LAN tetap terhubung langsung.
+> **Jika memakai Mini PC di toko (tanpa IP publik):** biarkan `DOMAIN` kosong di `reverside.conf` (`BACKEND_BIND=0.0.0.0` otomatis aktif), lalu hubungkan aplikasi Desktop via LAN/NetBird (`http://IP_SERVER:8080`) atau hubungkan `http://127.0.0.1:8080` lewat **Cloudflare Tunnel** untuk akses HTTPS & webhook Midtrans.
 
 ### Opsi 2 — Lokal / Development
 
@@ -169,14 +167,13 @@ cd Reverside-POS
 ### Endpoint Layanan
 | Layanan | URL Lokal |
 |---|---|
-| Frontend Web | `http://localhost:3000` |
 | Backend API | `http://localhost:8080/api/v1` |
 | Health Check | `http://localhost:8080/health` |
 | Readiness Check | `http://localhost:8080/ready` |
 
 ---
 
-## 🖥 Aplikasi Desktop (Tauri v2) & Akses dari HP/Tablet
+## 🖥 Aplikasi Desktop (Tauri v2)
 
 ### Unduh Installer Windows (`.exe` / `.msi`)
 [![Unduh Installer Windows](https://img.shields.io/badge/Unduh-Installer%20Windows%20(.exe%20%2F%20.msi)-0078D6?style=for-the-badge&logo=windows)](https://github.com/ramadhan24021996/Reverside-POS/releases/latest)
@@ -185,15 +182,11 @@ cd Reverside-POS
 Tidak perlu install Rust atau Visual Studio di PC Anda:
 1. Buka tab **Actions** di repo GitHub.
 2. Pilih **Build Windows Desktop (Tauri)** → **Run workflow**.
-3. Isi `api_base_url` (opsional, misalnya `https://pos.namatoko.com` atau `http://192.168.1.10:8080`) dan `release_tag` (opsional, mis. `v1.0.0`) untuk menerbitkan ke **Releases**.
+3. Isi `api_base_url` (opsional, misalnya `https://pos.namatoko.com` atau `http://100.100.10.95:8080`) dan `release_tag` (opsional, mis. `v1.0.0`) untuk menerbitkan ke **Releases**.
 4. Unduh `.exe` (NSIS) atau `.msi` dari **Releases** atau artifact workflow.
 
 ### Mengubah Alamat Server Tanpa Rebuild
-Di layar login aplikasi Windows (`.exe`/`.msi`), klik tombol **Pengaturan Server**, masukkan alamat server (mis. `https://pos.namatoko.com` atau `http://192.168.1.10:8080`), klik **Tes Koneksi**, lalu **Simpan**.
-
-### Akses dari HP / Tablet (Android & iPhone)
-- **Di jaringan WiFi toko:** buka `http://IP_SERVER:3000` (pastikan `FRONTEND_BIND=0.0.0.0` dan IP server masuk di `CORS_ALLOWED_ORIGINS`).
-- **Dari mana saja:** buka `https://pos.namatoko.com` dari browser HP, lalu pilih **Tambahkan ke Layar Utama** (*Add to Home Screen*).
+Di layar login aplikasi Windows (`.exe`/`.msi`), klik tombol **Pengaturan Server**, masukkan alamat server (mis. `https://pos.namatoko.com` atau `http://100.100.10.95:8080`), klik **Tes Koneksi**, lalu **Simpan**.
 
 Panduan lengkap desktop & *auto-updater* ada di [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTOP_BUILD.md).
 

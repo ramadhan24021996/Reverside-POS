@@ -70,7 +70,6 @@ docker compose up -d --build
 
 Write-Host ""
 Write-Host "=== Selesai! ===" -ForegroundColor Green
-Write-Host "Dashboard UI : http://localhost:3000"
 Write-Host "Backend API  : http://localhost:8080/api/v1"
 Write-Host "Health Check : http://localhost:8080/health"
-Write-Host "Akun Demo    : admin / owner / kasir (password: demo1234 — ubah sebelum produksi)"
+Write-Host "Desktop App  : Hubungkan aplikasi Reverside POS (.exe/.msi) ke http://IP_SERVER:8080 (set BACKEND_BIND=0.0.0.0 di .env untuk akses LAN/NetBird)"
