@@ -187,7 +187,6 @@ export const WhatsAppIntegrationPage: React.FC = () => {
         type="warning"
         message="Mode SANDBOX aktif — pengiriman dibatasi hanya untuk nomor whitelist uji. Tidak ada secret/credential ditampilkan di UI. Status SENT berarti GOWA menerima request; DELIVERED hanya setelah webhook message.ack terverifikasi."
       />
-      {notice && <NotificationBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard

@@ -3,9 +3,14 @@
 .env.prev
 .env.gowa
 .env.midtrans
+.env.staging
 .env.local
 .env.*.local
 reverside.conf
+
+# Test artifacts
+frontend/test-results/
+playwright-report/
 
 # Database backups & dumps
 *.dump

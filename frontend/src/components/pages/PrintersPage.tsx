@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Printer, Plus, Trash2, Play, RefreshCw } from 'lucide-react';
+import { Printer, Plus, Trash2, Play, RefreshCw, Pencil } from 'lucide-react';
 import { Badge, Button, Card, NumberInput, Select, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { apiFetch } from '../../lib/api';
@@ -54,6 +54,21 @@ export const PrintersPage: React.FC = () => {
   const [cashDrawer, setCashDrawer] = useState(false);
   const [detectedPrinters, setDetectedPrinters] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [editTarget, setEditTarget] = useState<PrinterRecord | null>(null);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    role: 'SLAVE' as 'MASTER' | 'SLAVE',
+    station_code: 'KITCHEN' as 'CASHIER' | 'KITCHEN' | 'BAR' | 'CHECKER',
+    connection_type: 'LAN' as 'LAN' | 'USB' | 'BLUETOOTH' | 'BROWSER',
+    host: '',
+    port: '9100',
+    paper_width: '80',
+    auto_cut: true,
+    cash_drawer: false,
+    fallback_to_master: true,
+    is_active: true,
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__?.invoke);
 
   const handleScanSystemPrinters = async () => {
@@ -151,6 +166,54 @@ export const PrintersPage: React.FC = () => {
     }
   };
 
+  const openEdit = (p: PrinterRecord) => {
+    setEditTarget(p);
+    setEditForm({
+      name: p.name,
+      role: p.role,
+      station_code: p.station_code,
+      connection_type: p.connection_type,
+      host: p.host || '',
+      port: String(p.port || 9100),
+      paper_width: String(p.paper_width || 80),
+      auto_cut: p.auto_cut,
+      cash_drawer: p.cash_drawer,
+      fallback_to_master: p.fallback_to_master,
+      is_active: p.is_active,
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setSavingEdit(true);
+    try {
+      await apiFetch('/printers/' + editTarget.id, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editForm.name,
+          role: editForm.role,
+          station_code: editForm.station_code,
+          connection_type: editForm.connection_type,
+          host: editForm.connection_type === 'LAN' ? editForm.host : null,
+          port: parseInt(editForm.port, 10) || 9100,
+          paper_width: parseInt(editForm.paper_width, 10) || 80,
+          auto_cut: editForm.auto_cut,
+          cash_drawer: editForm.cash_drawer,
+          fallback_to_master: editForm.fallback_to_master,
+          is_active: editForm.is_active,
+        }),
+      });
+      setEditTarget(null);
+      setNotice({ type: 'success', message: `Printer "${editForm.name}" berhasil diperbarui.` });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const handleDelete = async (p: PrinterRecord) => {
     try {
       await apiFetch('/printers/' + p.id, { method: 'DELETE' });
@@ -224,7 +287,10 @@ export const PrintersPage: React.FC = () => {
                           <Button size="sm" variant="secondary" loading={busyId === p.id} onClick={() => handleTest(p)}>
                             <Play className="w-3.5 h-3.5" /> Test Print
                           </Button>
-                          <Button size="sm" variant="danger" onClick={() => handleDelete(p)}>
+                          <Button size="sm" variant="secondary" onClick={() => openEdit(p)} aria-label={`Edit ${p.name}`}>
+                            <Pencil className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button size="sm" variant="danger" onClick={() => handleDelete(p)} aria-label={`Hapus ${p.name}`}>
                             <Trash2 className="w-3.5 h-3.5" />
                           </Button>
                         </>
@@ -405,6 +471,125 @@ export const PrintersPage: React.FC = () => {
           </table>
         </div>
       </Card>
+
+      {editTarget && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <Card className="w-full max-w-lg p-5">
+            <h3 className="text-sm font-bold text-stone-900 mb-3">Edit Printer: {editTarget.name}</h3>
+            <form onSubmit={handleSaveEdit} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <FormField label="Nama Printer">
+                <TextInput
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  required
+                />
+              </FormField>
+              <FormField label="Role">
+                <Select
+                  value={editForm.role}
+                  onChange={(e) => setEditForm({ ...editForm, role: e.target.value as 'MASTER' | 'SLAVE' })}
+                >
+                  <option value="MASTER">MASTER</option>
+                  <option value="SLAVE">SLAVE</option>
+                </Select>
+              </FormField>
+              <FormField label="Station">
+                <Select
+                  value={editForm.station_code}
+                  onChange={(e) => setEditForm({ ...editForm, station_code: e.target.value as any })}
+                >
+                  <option value="CASHIER">CASHIER</option>
+                  <option value="KITCHEN">KITCHEN</option>
+                  <option value="BAR">BAR</option>
+                  <option value="CHECKER">CHECKER</option>
+                </Select>
+              </FormField>
+              <FormField label="Koneksi">
+                <Select
+                  value={editForm.connection_type}
+                  onChange={(e) => setEditForm({ ...editForm, connection_type: e.target.value as any })}
+                >
+                  <option value="LAN">LAN / IP (ESC/POS)</option>
+                  <option value="USB">USB (Tauri Desktop)</option>
+                  <option value="BLUETOOTH">Bluetooth</option>
+                  <option value="BROWSER">Browser Print</option>
+                </Select>
+              </FormField>
+              {editForm.connection_type === 'LAN' && (
+                <>
+                  <FormField label="IP Address Printer">
+                    <TextInput
+                      value={editForm.host}
+                      onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
+                      placeholder="192.168.1.50"
+                      required
+                    />
+                  </FormField>
+                  <FormField label="Port">
+                    <NumberInput
+                      value={editForm.port}
+                      onChange={(e) => setEditForm({ ...editForm, port: e.target.value })}
+                    />
+                  </FormField>
+                </>
+              )}
+              <FormField label="Lebar Kertas">
+                <Select
+                  value={editForm.paper_width}
+                  onChange={(e) => setEditForm({ ...editForm, paper_width: e.target.value })}
+                >
+                  <option value="80">80 mm</option>
+                  <option value="58">58 mm</option>
+                </Select>
+              </FormField>
+              <div className="flex flex-wrap items-center gap-3 pt-5 text-xs text-stone-700">
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={editForm.auto_cut}
+                    onChange={(e) => setEditForm({ ...editForm, auto_cut: e.target.checked })}
+                  />{' '}
+                  Auto-Cut
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={editForm.cash_drawer}
+                    onChange={(e) => setEditForm({ ...editForm, cash_drawer: e.target.checked })}
+                  />{' '}
+                  Cash Drawer
+                </label>
+                {editForm.role === 'SLAVE' && (
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={editForm.fallback_to_master}
+                      onChange={(e) => setEditForm({ ...editForm, fallback_to_master: e.target.checked })}
+                    />{' '}
+                    Fallback Master
+                  </label>
+                )}
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={editForm.is_active}
+                    onChange={(e) => setEditForm({ ...editForm, is_active: e.target.checked })}
+                  />{' '}
+                  Aktif
+                </label>
+              </div>
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+                <Button type="button" variant="secondary" size="sm" onClick={() => setEditTarget(null)}>
+                  Batal
+                </Button>
+                <Button type="submit" size="sm" loading={savingEdit}>
+                  Simpan Perubahan
+                </Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      )}
     </div>
   );
 };

@@ -110,10 +110,13 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     cpus: "0.5"
+    environment:
+      STAGING_DOMAIN: ${STAGING_DOMAIN:-:80}
     ports:
       - "127.0.0.1:18443:443"
       - "127.0.0.1:18088:80"
     volumes:
+      - ./Caddyfile.staging:/etc/caddy/Caddyfile:ro
       - pos_staging_caddy_data:/data
       - pos_staging_caddy_config:/config
     depends_on:

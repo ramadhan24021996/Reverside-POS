@@ -67,6 +67,13 @@ else
 fi
 
 echo ""
+if ! docker network inspect pos_gowa_internal >/dev/null 2>&1; then
+  docker network create pos_gowa_internal >/dev/null
+  echo "[OK] Docker network 'pos_gowa_internal' dibuat."
+else
+  echo "[SKIP] Docker network 'pos_gowa_internal' sudah ada."
+fi
+
 echo "Menjalankan Docker Compose..."
 docker compose up -d --build
 echo ""

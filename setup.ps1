@@ -1,4 +1,4 @@
-﻿# Reverside POS — 1-Command Automatic Setup (Windows PowerShell)
+# Reverside POS — 1-Command Automatic Setup (Windows PowerShell)
 # Generates secure local .env / .env.gowa / .env.midtrans if missing (NEVER overwrites existing files).
 $ErrorActionPreference = "Stop"
 
@@ -57,6 +57,14 @@ if (-not (Test-Path ".env.midtrans")) {
 }
 
 Write-Host ""
+docker network inspect pos_gowa_internal *> $null
+if ($LASTEXITCODE -ne 0) {
+    docker network create pos_gowa_internal | Out-Null
+    Write-Host "[OK] Docker network 'pos_gowa_internal' dibuat." -ForegroundColor Green
+} else {
+    Write-Host "[SKIP] Docker network 'pos_gowa_internal' sudah ada." -ForegroundColor Yellow
+}
+
 Write-Host "Menjalankan Docker Compose..." -ForegroundColor Cyan
 docker compose up -d --build
 
