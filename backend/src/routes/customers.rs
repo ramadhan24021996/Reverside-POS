@@ -149,7 +149,7 @@ async fn update_customer(
     Json(req): Json<UpdateCustomerReq>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("customer.manage")?;
-    sqlx::query(
+    let updated = sqlx::query(
         r#"
         UPDATE customers
         SET display_name = COALESCE($2, display_name),
@@ -157,7 +157,7 @@ async fn update_customer(
             email = COALESCE($4, email),
             notes = COALESCE($5, notes),
             updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND outlet_id = $6
         "#,
     )
     .bind(id)
@@ -165,8 +165,12 @@ async fn update_customer(
     .bind(req.phone.as_deref().map(str::trim))
     .bind(req.email.as_deref().map(str::trim))
     .bind(req.notes.as_deref())
+    .bind(auth.outlet_id)
     .execute(&state.pool)
     .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::not_found("Pelanggan tidak ditemukan pada outlet ini"));
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -222,6 +226,16 @@ async fn register_member(
     Json(req): Json<RegisterMemberReq>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_permission("customer.manage")?;
+    let customer_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM customers WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(req.customer_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if customer_exists.is_none() {
+        return Err(AppError::not_found("Pelanggan tidak ditemukan pada outlet ini"));
+    }
     let code = format!("MBR-{}", &Uuid::new_v4().to_string()[..6].to_uppercase());
     let tier = req.tier.unwrap_or_else(|| "REGULAR".to_string());
     let mid: Uuid = sqlx::query_scalar(
@@ -262,12 +276,13 @@ async fn member_ledger(
         r#"
         SELECT id, entry_type, points_delta, order_id, source_ref, reason, created_at
         FROM points_ledger
-        WHERE member_id = $1
+        WHERE member_id = $1 AND outlet_id = $2
         ORDER BY created_at DESC
         LIMIT 200
         "#,
     )
     .bind(id)
+    .bind(auth.outlet_id)
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(
@@ -304,10 +319,22 @@ async fn adjust_points(
         return Err(AppError::bad_request("Jumlah poin dan alasan wajib diisi"));
     }
     let mut tx = state.pool.begin().await?;
-    let bal: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(points_delta), 0)::BIGINT FROM points_ledger WHERE member_id = $1",
+    // Kunci baris member dalam outlet yang sama agar 2 penyesuaian poin bersamaan tidak race
+    let member_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM members WHERE id = $1 AND outlet_id = $2 FOR UPDATE",
     )
     .bind(id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if member_exists.is_none() {
+        return Err(AppError::not_found("Member tidak ditemukan pada outlet ini"));
+    }
+    let bal: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(points_delta), 0)::BIGINT FROM points_ledger WHERE member_id = $1 AND outlet_id = $2",
+    )
+    .bind(id)
+    .bind(auth.outlet_id)
     .fetch_one(&mut *tx)
     .await?;
     if bal + (req.points_delta as i64) < 0 {

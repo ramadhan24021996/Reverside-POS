@@ -1396,7 +1396,29 @@ async fn refund_payment(
         .await?;
 
     if method == "CASH" {
-        if let Some(sid) = shift_id {
+        // Utamakan shift OPEN milik kasir yang memproses refund; jangan mengubah shift yang sudah ditutup
+        let mut target_shift_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM cashier_shifts WHERE outlet_id = $1 AND cashier_id = $2 AND status = 'OPEN' LIMIT 1",
+        )
+        .bind(auth.outlet_id)
+        .bind(auth.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if target_shift_id.is_none() {
+            if let Some(orig_sid) = shift_id {
+                let orig_open: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM cashier_shifts WHERE id = $1 AND outlet_id = $2 AND status = 'OPEN'",
+                )
+                .bind(orig_sid)
+                .bind(auth.outlet_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                target_shift_id = orig_open;
+            }
+        }
+
+        if let Some(sid) = target_shift_id {
             sqlx::query(
                 "INSERT INTO cash_drawer_movements (outlet_id, shift_id, movement_type, amount, reason, reference_id, created_by) VALUES ($1, $2, 'CASH_REFUND', $3, $4, $5, $6)",
             )

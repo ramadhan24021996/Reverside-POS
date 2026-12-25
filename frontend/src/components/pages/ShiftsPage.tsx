@@ -27,7 +27,7 @@ export const ShiftsPage: React.FC = () => {
       ]);
       setCurrent(cur);
       setHistory(list);
-      if (cur) setCountedCash(cur.expected_cash);
+      if (!cur) setCountedCash('');
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
     } finally {

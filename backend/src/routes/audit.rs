@@ -38,8 +38,9 @@ async fn list_audit_logs(
     let act_f = q.action.as_deref().filter(|s| !s.is_empty()).map(|s| format!("%{s}%"));
 
     let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_logs WHERE ($1::TEXT IS NULL OR action ILIKE $1)",
+        "SELECT COUNT(*) FROM audit_logs WHERE outlet_id = $1 AND ($2::TEXT IS NULL OR action ILIKE $2)",
     )
+    .bind(auth.outlet_id)
     .bind(act_f.as_deref())
     .fetch_one(&state.pool)
     .await?;
@@ -48,11 +49,12 @@ async fn list_audit_logs(
         r#"
         SELECT id, actor_username, action, resource_type, resource_id, outcome, reason, metadata, created_at
         FROM audit_logs
-        WHERE ($1::TEXT IS NULL OR action ILIKE $1)
+        WHERE outlet_id = $1 AND ($2::TEXT IS NULL OR action ILIKE $2)
         ORDER BY created_at DESC
-        LIMIT $2 OFFSET $3
+        LIMIT $3 OFFSET $4
         "#,
     )
+    .bind(auth.outlet_id)
     .bind(act_f.as_deref())
     .bind(limit)
     .bind(offset)
@@ -225,8 +227,9 @@ async fn update_settings(
 async fn list_outbox(State(state): State<AppState>, auth: AuthUser) -> AppResult<Json<Vec<Value>>> {
     auth.require_permission("audit.view")?;
     let rows = sqlx::query(
-        "SELECT id, event_type, aggregate_type, aggregate_id, payload, status, attempts, max_attempts, last_error, created_at, published_at FROM outbox_events ORDER BY created_at DESC LIMIT 100",
+        "SELECT id, event_type, aggregate_type, aggregate_id, payload, status, attempts, max_attempts, last_error, created_at, published_at FROM outbox_events WHERE outlet_id = $1 ORDER BY created_at DESC LIMIT 100",
     )
+    .bind(auth.outlet_id)
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(

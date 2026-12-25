@@ -348,14 +348,29 @@ async fn transfer_table(
         return Err(AppError::bad_request("Meja asal dan tujuan harus berbeda"));
     }
     let mut tx = state.pool.begin().await?;
-    let from = sqlx::query("SELECT active_order_id, table_code FROM dining_tables WHERE id = $1 FOR UPDATE")
-        .bind(req.from_table_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let to = sqlx::query("SELECT active_order_id, status, table_code FROM dining_tables WHERE id = $1 FOR UPDATE")
-        .bind(req.to_table_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    // Kunci 2 baris meja secara terurut (UUID) untuk mencegah deadlock saat transfer saling silang
+    let (first_id, second_id) = if req.from_table_id < req.to_table_id {
+        (req.from_table_id, req.to_table_id)
+    } else {
+        (req.to_table_id, req.from_table_id)
+    };
+    let locked_rows = sqlx::query(
+        "SELECT id, active_order_id, status, table_code FROM dining_tables WHERE id IN ($1, $2) AND outlet_id = $3 AND is_active = TRUE ORDER BY id FOR UPDATE",
+    )
+    .bind(first_id)
+    .bind(second_id)
+    .bind(auth.outlet_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let from = locked_rows
+        .iter()
+        .find(|r| r.get::<Uuid, _>("id") == req.from_table_id)
+        .ok_or_else(|| AppError::not_found("Meja asal tidak ditemukan"))?;
+    let to = locked_rows
+        .iter()
+        .find(|r| r.get::<Uuid, _>("id") == req.to_table_id)
+        .ok_or_else(|| AppError::not_found("Meja tujuan tidak ditemukan"))?;
 
     let order_id: Option<Uuid> = from.get("active_order_id");
     let Some(oid) = order_id else {
@@ -367,18 +382,21 @@ async fn transfer_table(
         return Err(AppError::conflict("Meja tujuan tidak tersedia"));
     }
 
-    sqlx::query("UPDATE orders SET table_id = $2, updated_at = NOW() WHERE id = $1")
+    sqlx::query("UPDATE orders SET table_id = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
         .bind(oid)
         .bind(req.to_table_id)
+        .bind(auth.outlet_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE dining_tables SET active_order_id = NULL, status = 'CLEANING', updated_at = NOW() WHERE id = $1")
+    sqlx::query("UPDATE dining_tables SET active_order_id = NULL, status = 'CLEANING', updated_at = NOW() WHERE id = $1 AND outlet_id = $2")
         .bind(req.from_table_id)
+        .bind(auth.outlet_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE dining_tables SET active_order_id = $2, status = 'OCCUPIED', updated_at = NOW() WHERE id = $1")
+    sqlx::query("UPDATE dining_tables SET active_order_id = $2, status = 'OCCUPIED', updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
         .bind(req.to_table_id)
         .bind(oid)
+        .bind(auth.outlet_id)
         .execute(&mut *tx)
         .await?;
 

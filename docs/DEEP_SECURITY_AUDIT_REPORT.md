@@ -8,8 +8,9 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 
 | Kategori | Status | Catatan |
 |---|---|---|
-| Isolasi Multi-Outlet (`outlet_id`) | **Diperbaiki** | Seluruh temuan pada `users.rs`, `shifts.rs`, `reports.rs`, `orders.rs`, `preparation.rs`, dan `tables.rs` sudah ditutup |
-| Akurasi Tutup Shift (Race Condition) | **Diperbaiki** | `fetch_cash_totals` dipindahkan ke dalam transaksi setelah `FOR UPDATE` |
+| Isolasi Multi-Outlet (`outlet_id`) | **Diperbaiki** | Seluruh temuan pada `users.rs`, `shifts.rs`, `reports.rs`, `orders.rs`, `preparation.rs`, `tables.rs`, `audit.rs`, dan `customers.rs` sudah ditutup |
+| Akurasi Tutup Shift & Refund Tunai | **Diperbaiki** | `fetch_cash_totals` dipindah setelah `FOR UPDATE`, refund `CASH` hanya masuk ke shift `OPEN`, dan kas fisik di `ShiftsPage.tsx` tidak auto-terisi `expected_cash` |
+| Anti-Deadlock Pindah Meja & Race Poin | **Diperbaiki** | `transfer_table` mengunci baris secara urut UUID; `adjust_points` mengunci baris `members FOR UPDATE` |
 | Akurasi Timezone Laporan (`Asia/Jakarta`) | **Diperbaiki** | `parse_range()` dan ringkasan harian kini eksplisit memakai WIB (`+07:00`) |
 | Konsistensi Kebijakan Password | **Diperbaiki** | Minimal **8 karakter** diterapkan konsisten di Setup Awal, `create_user`, dan `reset_password` |
 | Skrip Setup & Compose (`dev`, `prod`, `staging`) | **Diperbaiki** | Auto-create `pos_gowa_internal`, `Caddyfile.staging`, `.env.staging.example`, dan override `GOWA_BASE_URL` |
@@ -59,6 +60,17 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 - `frontend/src/components/pages/WhatsAppIntegrationPage.tsx`: menghapus duplikasi banner notifikasi.
 - `.gitignore`: menambahkan `reverside.conf`, `.env.prev`, `.env.staging`, `frontend/test-results/`, dan `playwright-report/`.
 
+### 6. Perbaikan Audit Putaran Kedua
+- **`backend/src/routes/audit.rs`**: `list_audit_logs` dan `list_outbox` kini memfilter `WHERE outlet_id = $1`.
+- **`backend/src/routes/customers.rs`**:
+  - `update_customer`: menambahkan `AND outlet_id = $6` dan mengembalikan `404` jika tidak ditemukan.
+  - `register_member`: memverifikasi `customer_id` milik `auth.outlet_id`.
+  - `member_ledger`: menambahkan `AND outlet_id = $2`.
+  - `adjust_points`: menambahkan `SELECT ... FROM members WHERE id = $1 AND outlet_id = $2 FOR UPDATE` untuk mencegah race condition saldo poin negatif & akses lintas outlet.
+- **`backend/src/routes/tables.rs` (`transfer_table`)**: mengunci 2 baris meja secara deterministik (`ORDER BY id FOR UPDATE`) agar bebas deadlock, memfilter `outlet_id`, serta mengembalikan `404` jika meja tidak ada.
+- **`backend/src/routes/payments.rs` (`refund`)**: refund `CASH` kini diarahkan ke shift **`OPEN`** milik kasir pemroses (atau shift asal jika masih `OPEN`), sehingga shift yang sudah `CLOSED`/`PENDING_APPROVAL` tidak pernah berubah.
+- **`frontend/src/components/pages/ShiftsPage.tsx`**: menghapus auto-fill `setCountedCash(cur.expected_cash)` agar kasir benar-benar menghitung uang fisik dan input tidak tertimpa saat refresh.
+
 ---
 
 ## Bagian B — Modul yang Sudah Diaudit & Terverifikasi Kuat
@@ -75,7 +87,7 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 ## Bagian C — Tindak Lanjut Opsional & Pengujian Nyata Sebelum Go-Live
 
 1. **Alasan cetak ulang struk (`backend/src/routes/receipts.rs`)**: `reprint_receipt` belum menerima field opsional `reason` dari body request sehingga `audit_logs.reason` masih `NULL` saat cetak ulang.
-2. **Reversal poin untuk *partial refund* (`backend/src/services/loyalty.rs`)**: `reverse_points_for_order_tx` saat ini menarik seluruh poin order meskipun hanya terjadi refund sebagian.
+2. **Reversal poin untuk *partial refund* (`backend/src/routes/payments.rs` & `backend/src/services/loyalty.rs`)**: saat ini `reverse_points_for_order_tx` hanya dipanggil saat status refund mencapai `REFUNDED` penuh (bukan `PARTIALLY_REFUNDED`).
 3. **Raw USB print di desktop Tauri (`frontend/src-tauri/src/main.rs`)**: saat ini baru mendukung deteksi printer USB/OS (`list_system_printers`); cetak ESC/POS otomatis penuh saat ini berjalan untuk printer **LAN**.
 4. **CSP Tauri (`frontend/src-tauri/tauri.conf.json`)**: `connect-src` mengizinkan `http://127.0.0.1:*`, `http://localhost:*`, `http://192.168.*:*`, dan `https:*`. Disarankan menggunakan **`https://`** untuk akses dari luar/VPN (rentang HTTP `10.*` / `172.16–31.*` tidak diizinkan secara sengaja).
 5. **Rapikan nama file `docs/revew.md`**: file berukuran 32 KB (berbeda isi dengan `docs/REVIEW.md`).
