@@ -18,6 +18,11 @@ export const CatalogPage: React.FC = () => {
   const [price, setPrice] = useState('');
   const [catId, setCatId] = useState('');
   const [station, setStation] = useState<'KITCHEN' | 'BAR'>('KITCHEN');
+  const [editTarget, setEditTarget] = useState<Product | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPrice, setEditPrice] = useState('');
+  const [editStation, setEditStation] = useState<'KITCHEN' | 'BAR'>('KITCHEN');
+  const [editDesc, setEditDesc] = useState('');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -91,6 +96,35 @@ export const CatalogPage: React.FC = () => {
       load();
     } catch (e: any) {
       setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const openEdit = (p: Product) => {
+    setEditTarget(p);
+    setEditName(p.name);
+    setEditPrice(p.price);
+    setEditStation(p.station_code === 'BAR' ? 'BAR' : 'KITCHEN');
+    setEditDesc(p.description || '');
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    try {
+      await apiFetch(`/products/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editName.trim(),
+          price: editPrice,
+          station_code: editStation,
+          description: editDesc.trim(),
+        }),
+      });
+      setNotice({ type: 'success', message: `Menu "${editName.trim()}" berhasil diperbarui.` });
+      setEditTarget(null);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memperbarui menu.' });
     }
   };
 
@@ -184,11 +218,16 @@ export const CatalogPage: React.FC = () => {
                 <td className="px-4 py-3"><Badge tone={p.station_code === 'BAR' ? 'amber' : 'blue'}>{p.station_code}</Badge></td>
                 <td className="px-4 py-3 text-right font-semibold"><CurrencyText value={p.price} /></td>
                 <td className="px-4 py-3 text-center"><Badge tone={p.is_available ? 'green' : 'red'}>{p.is_available ? 'Tersedia' : 'Habis'}</Badge></td>
-                <td className="px-4 py-3 text-right">
+                <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
                   {hasPermission('catalog.manage') && (
-                    <Button size="sm" variant="secondary" onClick={() => toggleAvail(p)}>
-                      {p.is_available ? 'Set Habis' : 'Set Tersedia'}
-                    </Button>
+                    <>
+                      <Button size="sm" variant="secondary" onClick={() => openEdit(p)}>
+                        Edit
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => toggleAvail(p)}>
+                        {p.is_available ? 'Set Habis' : 'Set Tersedia'}
+                      </Button>
+                    </>
                   )}
                 </td>
               </tr>
@@ -196,6 +235,38 @@ export const CatalogPage: React.FC = () => {
           </tbody>
         </table>
       </Card>
+
+      {editTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEdit} className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-stone-900">Edit Produk Menu</h3>
+              <p className="text-xs font-mono text-stone-500">{editTarget.sku}</p>
+            </div>
+            <FormField label="Nama Menu">
+              <TextInput value={editName} onChange={(e) => setEditName(e.target.value)} required />
+            </FormField>
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label="Harga (IDR)">
+                <NumberInput min="0" value={editPrice} onChange={(e) => setEditPrice(e.target.value)} required />
+              </FormField>
+              <FormField label="Stasiun">
+                <Select value={editStation} onChange={(e) => setEditStation(e.target.value as any)}>
+                  <option value="KITCHEN">KITCHEN</option>
+                  <option value="BAR">BAR</option>
+                </Select>
+              </FormField>
+            </div>
+            <FormField label="Deskripsi (opsional)">
+              <TextInput value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
+            </FormField>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setEditTarget(null)}>Batal</Button>
+              <Button type="submit" variant="primary">Simpan Perubahan</Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -14,6 +14,10 @@ export const UsersRolesPage: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [roleCode, setRoleCode] = useState('CASHIER');
+  const [resetTarget, setResetTarget] = useState<any | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [roleTarget, setRoleTarget] = useState<any | null>(null);
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -56,6 +60,53 @@ export const UsersRolesPage: React.FC = () => {
     }
   };
 
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (newPassword.length < 6) {
+      setNotice({ type: 'error', message: 'Password baru minimal 6 karakter.' });
+      return;
+    }
+    try {
+      await apiFetch(`/users/${resetTarget.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ new_password: newPassword }),
+      });
+      setNotice({ type: 'success', message: `Password untuk "${resetTarget.username}" direset dan sesi lamanya dicabut.` });
+      setResetTarget(null);
+      setNewPassword('');
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal mereset password.' });
+    }
+  };
+
+  const toggleRolePick = (code: string) => {
+    setSelectedRoles((prev) =>
+      prev.includes(code) ? prev.filter((r) => r !== code) : [...prev, code],
+    );
+  };
+
+  const handleSaveRoles = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roleTarget) return;
+    if (selectedRoles.length === 0) {
+      setNotice({ type: 'error', message: 'Pilih minimal 1 role untuk pengguna.' });
+      return;
+    }
+    try {
+      await apiFetch(`/users/${roleTarget.id}/roles`, {
+        method: 'PUT',
+        body: JSON.stringify({ role_codes: selectedRoles }),
+      });
+      setNotice({ type: 'success', message: `Role untuk "${roleTarget.username}" berhasil diperbarui.` });
+      setRoleTarget(null);
+      setSelectedRoles([]);
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message || 'Gagal memperbarui role.' });
+    }
+  };
+
   if (loading) return <Spinner />;
 
   return (
@@ -93,8 +144,28 @@ export const UsersRolesPage: React.FC = () => {
                 <td className="px-4 py-3 font-semibold">{u.full_name}</td>
                 <td className="px-4 py-3">{u.roles.map((r: string) => <Badge key={r} tone="blue" className="mr-1">{r}</Badge>)}</td>
                 <td className="px-4 py-3"><Badge tone={u.is_active ? 'green' : 'red'}>{u.is_active ? 'Aktif' : 'Nonaktif'}</Badge></td>
-                <td className="px-4 py-3 text-right">
-                  <Button size="sm" variant="secondary" onClick={() => toggleActive(u)}>
+                <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setRoleTarget(u);
+                      setSelectedRoles([...(u.roles || [])]);
+                    }}
+                  >
+                    Ubah Role
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setResetTarget(u);
+                      setNewPassword('');
+                    }}
+                  >
+                    Reset Password
+                  </Button>
+                  <Button size="sm" variant={u.is_active ? 'danger' : 'success'} onClick={() => toggleActive(u)}>
                     {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
                   </Button>
                 </td>
@@ -103,6 +174,61 @@ export const UsersRolesPage: React.FC = () => {
           </tbody>
         </table>
       </Card>
+
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleResetPassword} className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-stone-900">Reset Password Pengguna</h3>
+              <p className="text-xs text-stone-500">{resetTarget.full_name} ({resetTarget.username})</p>
+            </div>
+            <FormField label="Password Baru (min. 6 karakter)">
+              <TextInput
+                type="password"
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                autoComplete="new-password"
+                required
+              />
+            </FormField>
+            <p className="text-xs text-amber-700">
+              Semua sesi login aktif milik pengguna ini akan langsung dicabut.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setResetTarget(null)}>Batal</Button>
+              <Button type="submit" variant="primary">Simpan Password</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {roleTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveRoles} className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-stone-900">Ubah Role Pengguna</h3>
+              <p className="text-xs text-stone-500">{roleTarget.full_name} ({roleTarget.username})</p>
+            </div>
+            <div className="space-y-2 max-h-64 overflow-y-auto border border-stone-200 rounded-lg p-3">
+              {roles.map((r) => (
+                <label key={r.code} className="flex items-center gap-2 text-sm cursor-pointer">
+                  <Checkbox
+                    checked={selectedRoles.includes(r.code)}
+                    onChange={() => toggleRolePick(r.code)}
+                  />
+                  <span className="font-medium text-stone-800">{r.name}</span>
+                  <span className="text-xs font-mono text-stone-400">({r.code})</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setRoleTarget(null)}>Batal</Button>
+              <Button type="submit" variant="primary">Simpan Role</Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

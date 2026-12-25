@@ -53,9 +53,12 @@ services:
       postgres:
         condition: service_healthy
     # M-02: Reuse existing .env.gowa (mode 600, gitignored) as single source of truth for GOWA credentials
+    # Phase 3: Also load .env.midtrans (optional; defaults to PAYMENT_PROVIDER=sandbox in config.rs if absent)
     env_file:
       - path: .env.gowa
         required: true
+      - path: .env.midtrans
+        required: false
     environment:
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-pos_user}:${POSTGRES_PASSWORD:-change_me_dev_password_only}@postgres:5432/${POSTGRES_DB:-pos_cafe_resto}}
