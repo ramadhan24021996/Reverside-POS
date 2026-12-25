@@ -11,6 +11,8 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Serialize)]
 pub struct RealtimeEvent {
     pub id: Uuid,
+    #[serde(skip_serializing)]
+    pub outlet_id: Option<Uuid>,
     pub event_type: String,
     pub required_permission: Option<String>,
     pub payload: Value,
@@ -36,6 +38,25 @@ impl RealtimeHub {
     ) {
         let event = RealtimeEvent {
             id: Uuid::new_v4(),
+            outlet_id: None,
+            event_type: event_type.into(),
+            required_permission: required_permission.map(|s| s.to_string()),
+            payload,
+            timestamp: Utc::now(),
+        };
+        let _ = self.sender.send(event);
+    }
+
+    pub fn publish_for_outlet(
+        &self,
+        outlet_id: Uuid,
+        event_type: impl Into<String>,
+        required_permission: Option<&str>,
+        payload: Value,
+    ) {
+        let event = RealtimeEvent {
+            id: Uuid::new_v4(),
+            outlet_id: Some(outlet_id),
             event_type: event_type.into(),
             required_permission: required_permission.map(|s| s.to_string()),
             payload,

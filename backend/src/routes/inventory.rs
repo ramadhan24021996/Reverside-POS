@@ -643,7 +643,17 @@ async fn save_recipe_version(
     }
 
     let mut tx = state.pool.begin().await?;
-    // Validate unit compatibility before creating version
+    let prod_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM products WHERE id = $1 AND outlet_id = $2",
+    )
+    .bind(req.product_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if prod_exists.is_none() {
+        return Err(AppError::not_found("Produk tidak ditemukan pada outlet ini"));
+    }
+    // Validate unit compatibility & outlet ownership before creating version
     for it in &req.items {
         if it.quantity <= dec!(0) {
             return Err(AppError::bad_request("Takaran bahan resep harus lebih dari 0"));
@@ -654,14 +664,15 @@ async fn save_recipe_version(
             FROM ingredients i
             JOIN units u1 ON u1.code = $2
             JOIN units u2 ON u2.code = i.unit_code
-            WHERE i.id = $1
+            WHERE i.id = $1 AND i.outlet_id = $3 AND i.is_active = TRUE
             "#,
         )
         .bind(it.ingredient_id)
         .bind(&it.unit_code)
+        .bind(auth.outlet_id)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| AppError::bad_request("Bahan atau satuan tidak ditemukan"))?;
+        .ok_or_else(|| AppError::bad_request("Bahan atau satuan tidak ditemukan pada outlet ini"))?;
         if compat.get::<String, _>("d1") != compat.get::<String, _>("d2") {
             return Err(AppError::bad_request(
                 "Satuan resep tidak kompatibel dengan satuan dasar bahan",
@@ -669,10 +680,13 @@ async fn save_recipe_version(
         }
     }
 
-    let existing = sqlx::query("SELECT id, current_version FROM recipes WHERE product_id = $1 FOR UPDATE")
-        .bind(req.product_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let existing = sqlx::query(
+        "SELECT id, current_version FROM recipes WHERE product_id = $1 AND outlet_id = $2 FOR UPDATE",
+    )
+    .bind(req.product_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
 
     let (recipe_id, next_version) = if let Some(row) = existing {
         let rid: Uuid = row.get("id");
@@ -925,6 +939,16 @@ async fn create_purchase_receipt(
         .unwrap_or_else(|| format!("PO-{}-{}", Utc::now().format("%Y%m%d"), &Uuid::new_v4().to_string()[..5].to_uppercase()));
 
     let mut tx = state.pool.begin().await?;
+    let sup_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM suppliers WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE",
+    )
+    .bind(req.supplier_id)
+    .bind(auth.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if sup_exists.is_none() {
+        return Err(AppError::not_found("Supplier tidak ditemukan pada outlet ini"));
+    }
     let pr_id: Uuid = sqlx::query_scalar(
         "INSERT INTO purchase_receipts (outlet_id, supplier_id, reference_number, notes, received_by) VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
@@ -941,6 +965,9 @@ async fn create_purchase_receipt(
         if it.quantity <= dec!(0) {
             return Err(AppError::bad_request("Jumlah barang diterima harus lebih dari 0"));
         }
+        if it.unit_cost < dec!(0) {
+            return Err(AppError::bad_request("Harga beli satuan tidak boleh negatif"));
+        }
         let urow = sqlx::query(
             r#"
             SELECT u_from.dimension AS fd, u_from.to_base_factor AS ff,
@@ -948,14 +975,15 @@ async fn create_purchase_receipt(
             FROM ingredients i
             JOIN units u_from ON u_from.code = $2
             JOIN units u_to ON u_to.code = i.unit_code
-            WHERE i.id = $1
+            WHERE i.id = $1 AND i.outlet_id = $3 AND i.is_active = TRUE
             "#,
         )
         .bind(it.ingredient_id)
         .bind(&it.unit_code)
+        .bind(auth.outlet_id)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| AppError::bad_request("Bahan atau satuan tidak valid"))?;
+        .ok_or_else(|| AppError::bad_request("Bahan atau satuan tidak valid pada outlet ini"))?;
 
         let converted = convert_unit_quantity(
             it.quantity,
@@ -966,27 +994,29 @@ async fn create_purchase_receipt(
         )
         .ok_or_else(|| AppError::bad_request("Satuan penerimaan tidak kompatibel dengan bahan"))?;
 
-        sqlx::query(
-            "INSERT INTO purchase_receipt_items (purchase_receipt_id, ingredient_id, quantity, unit_code, unit_cost) VALUES ($1, $2, $3, $4, $5)",
+        let pr_item_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO purchase_receipt_items (purchase_receipt_id, ingredient_id, quantity, unit_code, unit_cost) VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
         .bind(pr_id)
         .bind(it.ingredient_id)
         .bind(it.quantity)
         .bind(&it.unit_code)
         .bind(it.unit_cost)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
 
         if it.unit_cost > dec!(0) && converted > dec!(0) {
             let cost_per_ing_unit = (it.quantity * it.unit_cost / converted).round_dp(2);
-            sqlx::query("UPDATE ingredients SET cost_per_unit = $2, updated_at = NOW() WHERE id = $1")
+            sqlx::query("UPDATE ingredients SET cost_per_unit = $2, updated_at = NOW() WHERE id = $1 AND outlet_id = $3")
                 .bind(it.ingredient_id)
                 .bind(cost_per_ing_unit)
+                .bind(auth.outlet_id)
                 .execute(&mut *tx)
                 .await?;
         }
 
-        let source_ref = format!("PURCHASE:{pr_id}:{}", it.ingredient_id);
+        // Sertakan pr_item_id agar bahan yang sama di 2 baris PO tetap menambah stok keduanya
+        let source_ref = format!("PURCHASE:{pr_id}:{pr_item_id}");
         let reason = format!("Penerimaan barang supplier ({ref_no})");
         apply_movement_tx(
             &mut tx,

@@ -376,7 +376,16 @@ async fn update_product(
             return Err(AppError::bad_request("Harga tidak boleh negatif"));
         }
     }
-    sqlx::query(
+    let station_norm = if let Some(ref st) = req.station_code {
+        let s = st.trim().to_uppercase();
+        if !matches!(s.as_str(), "KITCHEN" | "BAR") {
+            return Err(AppError::bad_request("station_code harus KITCHEN atau BAR"));
+        }
+        Some(s)
+    } else {
+        None
+    };
+    let updated = sqlx::query(
         r#"
         UPDATE products
         SET name = COALESCE($2, name),
@@ -386,18 +395,22 @@ async fn update_product(
             is_active = COALESCE($6, is_active),
             description = COALESCE($7, description),
             updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND outlet_id = $8
         "#,
     )
     .bind(id)
     .bind(req.name.as_deref().map(str::trim))
     .bind(req.price)
-    .bind(req.station_code.as_deref().map(str::to_uppercase))
+    .bind(station_norm.as_deref())
     .bind(req.is_available)
     .bind(req.is_active)
     .bind(req.description.as_deref())
+    .bind(auth.outlet_id)
     .execute(&state.pool)
     .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::not_found("Produk tidak ditemukan pada outlet ini"));
+    }
 
     write_audit(
         &state.pool,

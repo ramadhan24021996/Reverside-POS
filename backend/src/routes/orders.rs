@@ -5,7 +5,7 @@ use crate::services::{
     audit::write_audit,
     inventory::reverse_order_consumption_tx,
     loyalty::{get_member_balance_tx, reverse_points_for_order_tx},
-    pos_hub::{notify_realtime, submit_order_and_route_tx},
+    pos_hub::{notify_realtime_for_outlet, submit_order_and_route_tx},
     pricing::{load_outlet_settings_tx, recalculate_order_totals_tx},
 };
 use crate::AppState;
@@ -545,8 +545,9 @@ async fn create_order(
     tx.commit().await?;
 
     if status == "SUBMITTED" {
-        notify_realtime(
+        notify_realtime_for_outlet(
             &state.realtime,
+            auth.outlet_id,
             "ORDER_SUBMITTED",
             None,
             json!({ "order_id": order_id, "order_number": order_number }),
@@ -783,8 +784,9 @@ async fn submit_order(
     let res = submit_order_and_route_tx(&mut tx, id, auth.user_id, &auth.username).await?;
     tx.commit().await?;
 
-    notify_realtime(
+    notify_realtime_for_outlet(
         &state.realtime,
+        auth.outlet_id,
         "ORDER_SUBMITTED",
         None,
         json!({ "order_id": id, "order_number": res.order_number }),
@@ -902,7 +904,7 @@ async fn cancel_order(
     .await?;
 
     tx.commit().await?;
-    notify_realtime(&state.realtime, "ORDER_CANCELLED", None, json!({ "order_id": id }));
+    notify_realtime_for_outlet(&state.realtime, auth.outlet_id, "ORDER_CANCELLED", None, json!({ "order_id": id }));
     Ok(Json(json!({ "ok": true, "reversed_stock_entries": reversed_stock })))
 }
 
@@ -964,7 +966,7 @@ async fn cancel_order_item(
     )
     .await?;
     tx.commit().await?;
-    notify_realtime(&state.realtime, "ORDER_UPDATED", None, json!({ "order_id": id }));
+    notify_realtime_for_outlet(&state.realtime, auth.outlet_id, "ORDER_UPDATED", None, json!({ "order_id": id }));
     Ok(Json(json!({ "ok": true, "total_amount": totals.total_amount.to_string() })))
 }
 
@@ -1015,6 +1017,6 @@ async fn mark_order_served(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    notify_realtime(&state.realtime, "ORDER_UPDATED", None, json!({ "order_id": id, "status": next }));
+    notify_realtime_for_outlet(&state.realtime, auth.outlet_id, "ORDER_UPDATED", None, json!({ "order_id": id, "status": next }));
     Ok(Json(json!({ "ok": true, "status": next })))
 }

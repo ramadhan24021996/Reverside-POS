@@ -108,7 +108,7 @@ pub async fn dispatch_pending_batch(pool: &PgPool, realtime: &RealtimeHub) -> Re
     let mut tx = pool.begin().await?;
     let rows = sqlx::query(
         r#"
-        SELECT id, event_type, aggregate_type, aggregate_id, payload, attempts, max_attempts
+        SELECT id, outlet_id, event_type, aggregate_type, aggregate_id, payload, attempts, max_attempts
         FROM outbox_events
         WHERE status IN ('PENDING', 'RETRY')
           AND next_retry_at <= NOW()
@@ -123,12 +123,12 @@ pub async fn dispatch_pending_batch(pool: &PgPool, realtime: &RealtimeHub) -> Re
     let count = rows.len();
     for row in rows {
         let id: Uuid = row.get("id");
+        let outlet_id: Uuid = row.get("outlet_id");
         let event_type: String = row.get("event_type");
         let payload: Value = row.get("payload");
 
-        // Publish to local realtime hub; future external consumers (e.g., notification worker)
-        // can attach cleanly via durable event states without marking PUBLISHED prematurely.
-        realtime.publish(format!("OUTBOX:{event_type}"), None, payload);
+        // Publish to local realtime hub scoped strictly to the owning outlet
+        realtime.publish_for_outlet(outlet_id, format!("OUTBOX:{event_type}"), None, payload);
 
         sqlx::query(
             r#"

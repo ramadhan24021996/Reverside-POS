@@ -328,7 +328,7 @@ async fn update_table_status(
         .execute(&state.pool)
         .await?;
 
-    state.realtime.publish("TABLE_UPDATED", Some("table.view"), json!({ "table_id": id, "status": status }));
+    state.realtime.publish_for_outlet(auth.outlet_id, "TABLE_UPDATED", Some("table.view"), json!({ "table_id": id, "status": status }));
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -418,6 +418,6 @@ async fn transfer_table(
     .await?;
 
     tx.commit().await?;
-    state.realtime.publish("TABLE_UPDATED", Some("table.view"), json!({ "order_id": oid }));
+    state.realtime.publish_for_outlet(auth.outlet_id, "TABLE_UPDATED", Some("table.view"), json!({ "order_id": oid }));
     Ok(Json(json!({ "ok": true })))
 }

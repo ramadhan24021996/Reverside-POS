@@ -1,7 +1,7 @@
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::models::domain::can_transition_prep_item;
-use crate::services::pos_hub::{notify_realtime, sync_order_prep_status_tx};
+use crate::services::pos_hub::{notify_realtime_for_outlet, sync_order_prep_status_tx};
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -171,8 +171,9 @@ async fn update_item_status(
     let order_status = sync_order_prep_status_tx(&mut tx, order_id, auth.user_id).await?;
     tx.commit().await?;
 
-    notify_realtime(
+    notify_realtime_for_outlet(
         &state.realtime,
+        auth.outlet_id,
         "PREPARATION_UPDATED",
         None,
         json!({ "station": station, "item_id": id, "status": target, "order_id": order_id, "order_status": order_status }),
@@ -214,8 +215,9 @@ async fn flag_item_issue(
         .execute(&state.pool)
         .await?;
 
-    notify_realtime(
+    notify_realtime_for_outlet(
         &state.realtime,
+        auth.outlet_id,
         "PREPARATION_ISSUE",
         None,
         json!({ "station": station, "item_id": id, "issue": req.issue.trim() }),

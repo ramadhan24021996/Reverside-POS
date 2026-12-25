@@ -7,7 +7,7 @@ use crate::services::{
         build_payment_provider, midtrans::MidtransProvider, CreateQrisRequest,
         InternalPaymentStatus, PaymentProvider, ProviderRefundRequest,
     },
-    pos_hub::{finalize_verified_payment_tx, notify_realtime},
+    pos_hub::{finalize_verified_payment_tx, notify_realtime_for_outlet},
 };
 use crate::AppState;
 use axum::{
@@ -260,8 +260,9 @@ async fn pay_cash(
     let outcome = finalize_verified_payment_tx(&mut tx, payment_id, Some(auth.user_id), Some(&auth.username)).await?;
     tx.commit().await?;
 
-    notify_realtime(
+    notify_realtime_for_outlet(
         &state.realtime,
+        auth.outlet_id,
         "PAYMENT_SUCCEEDED",
         None,
         json!({ "order_id": req.order_id, "payment_id": payment_id, "receipt_number": outcome.receipt_number }),
@@ -736,8 +737,9 @@ async fn check_payment_status(
 
     tx.commit().await?;
     if settled_now {
-        notify_realtime(
+        notify_realtime_for_outlet(
             &state.realtime,
+            auth.outlet_id,
             "PAYMENT_SUCCEEDED",
             None,
             json!({ "order_id": order_id, "payment_id": id }),
@@ -1156,8 +1158,9 @@ async fn midtrans_webhook(
     tx.commit().await?;
 
     if settled_now {
-        notify_realtime(
+        notify_realtime_for_outlet(
             &state.realtime,
+            outlet_id,
             "PAYMENT_SUCCEEDED",
             None,
             json!({ "order_id": order_id, "payment_id": payment_id, "receipt_number": receipt_no_out }),
@@ -1216,13 +1219,14 @@ async fn process_webhook_inner(
     let reason = val.get("reason").and_then(|v| v.as_str());
 
     let mut tx = state.pool.begin().await?;
-    let prow = sqlx::query("SELECT id, order_id, status FROM payments WHERE provider_ref = $1 FOR UPDATE")
+    let prow = sqlx::query("SELECT id, outlet_id, order_id, status FROM payments WHERE provider_ref = $1 FOR UPDATE")
         .bind(provider_ref)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::not_found("Referensi pembayaran tidak ditemukan"))?;
 
     let payment_id: Uuid = prow.get("id");
+    let outlet_id: Uuid = prow.get("outlet_id");
     let order_id: Uuid = prow.get("order_id");
     let cur_status: String = prow.get("status");
 
@@ -1251,8 +1255,9 @@ async fn process_webhook_inner(
         let outcome = finalize_verified_payment_tx(&mut tx, payment_id, actor_id, actor_username).await?;
         tx.commit().await?;
 
-        notify_realtime(
+        notify_realtime_for_outlet(
             &state.realtime,
+            outlet_id,
             "PAYMENT_SUCCEEDED",
             None,
             json!({ "order_id": order_id, "payment_id": payment_id, "receipt_number": outcome.receipt_number }),
@@ -1278,8 +1283,9 @@ async fn process_webhook_inner(
             .await?;
         tx.commit().await?;
 
-        notify_realtime(
+        notify_realtime_for_outlet(
             &state.realtime,
+            outlet_id,
             "PAYMENT_FAILED",
             None,
             json!({ "order_id": order_id, "payment_id": payment_id }),

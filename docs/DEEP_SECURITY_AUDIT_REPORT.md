@@ -8,7 +8,7 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 
 | Kategori | Status | Catatan |
 |---|---|---|
-| Isolasi Multi-Outlet (`outlet_id`) | **Diperbaiki** | Seluruh temuan pada `users.rs`, `shifts.rs`, `reports.rs`, `orders.rs`, `preparation.rs`, `tables.rs`, `audit.rs`, dan `customers.rs` sudah ditutup |
+| Isolasi Multi-Outlet (`outlet_id`) | **Diperbaiki** | Seluruh route (`users`, `shifts`, `reports`, `orders`, `preparation`, `tables`, `audit`, `customers`, `catalog`, `inventory`, `payments`) dan broadcast SSE (`RealtimeHub`) kini terisolasi per `outlet_id` |
 | Akurasi Tutup Shift & Refund Tunai | **Diperbaiki** | `fetch_cash_totals` dipindah setelah `FOR UPDATE`, refund `CASH` hanya masuk ke shift `OPEN`, dan kas fisik di `ShiftsPage.tsx` tidak auto-terisi `expected_cash` |
 | Anti-Deadlock Pindah Meja & Race Poin | **Diperbaiki** | `transfer_table` mengunci baris urut UUID; `adjust_points` & `redeem_points` mengunci baris `members FOR UPDATE` |
 | Idempotensi Konsumsi Stok Lintas Trigger | **Diperbaiki** | `source_ref` `CONSUME:...` tidak lagi memuat `:{trigger}`, mencegah *double deduction* saat setting berubah |
@@ -90,6 +90,13 @@ Dokumen ini merangkum hasil audit menyeluruh lintas backend, frontend, database,
 - **`backend/src/routes/inventory.rs`**:
   - `create_manual_movement`: memverifikasi bahan baku aktif milik `auth.outlet_id`.
   - `create_opname`: menolak `counted_quantity < 0`, memfilter `i.outlet_id = auth.outlet_id`, dan mengembalikan `404` bila bahan tidak ditemukan.
+
+### 9. Perbaikan Audit Akhir — Catalog, Inventori PO, & Realtime SSE (Putaran Kelima)
+- **`backend/src/routes/catalog.rs` (`update_product`)**: menambahkan validasi `station_code` (`KITCHEN`/`BAR`), filter `AND outlet_id = $8`, dan mengembalikan `404` bila produk tidak ditemukan.
+- **`backend/src/routes/inventory.rs`**:
+  - `save_recipe_version`: memverifikasi `product_id` & setiap `ingredient_id` aktif milik `auth.outlet_id` dan memfilter `recipes` berdasarkan `outlet_id`.
+  - `create_purchase_receipt`: memverifikasi `supplier_id` & `ingredient_id` aktif milik `auth.outlet_id`, menolak `unit_cost < 0`, serta menyertakan `pr_item_id` dalam `source_ref` (`PURCHASE:{pr_id}:{pr_item_id}`) agar 2 baris PO dengan bahan sama tetap menambah stok keduanya.
+- **`backend/src/realtime.rs`, `backend/src/routes/ws.rs`, `backend/src/services/pos_hub.rs`, `backend/src/services/audit.rs`, & seluruh route pemanggil**: menambahkan `outlet_id: Option<Uuid>` (`#[serde(skip_serializing)]`) pada `RealtimeEvent`, memfilter stream SSE per `user.outlet_id`, serta mengarahkan seluruh 14 titik publish ke `publish_for_outlet` / `notify_realtime_for_outlet`.
 
 ---
 

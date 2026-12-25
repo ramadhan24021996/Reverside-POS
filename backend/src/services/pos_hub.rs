@@ -747,3 +747,13 @@ pub async fn finalize_verified_payment_tx(
 pub fn notify_realtime(hub: &RealtimeHub, event_type: &str, permission: Option<&str>, payload: Value) {
     hub.publish(event_type, permission, payload);
 }
+
+pub fn notify_realtime_for_outlet(
+    hub: &RealtimeHub,
+    outlet_id: Uuid,
+    event_type: &str,
+    permission: Option<&str>,
+    payload: Value,
+) {
+    hub.publish_for_outlet(outlet_id, event_type, permission, payload);
+}

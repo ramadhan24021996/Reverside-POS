@@ -82,6 +82,11 @@ async fn event_stream(
 
     let stream = BroadcastStream::new(rx).filter_map(move |item| match item {
         Ok(ev) => {
+            if let Some(ev_outlet) = ev.outlet_id {
+                if ev_outlet != user.outlet_id {
+                    return None;
+                }
+            }
             if let Some(ref req_perm) = ev.required_permission {
                 if !user.has_permission(req_perm) {
                     return None;
