@@ -276,7 +276,8 @@ impl LocalServerManager {
                 .map_err(|e| format!("Gagal menyalin handle log initdb: {e}"))?;
 
             let mut cmd = Command::new(&initdb_exe);
-            cmd.args([
+            cmd.current_dir(&bundled.pg_bin_dir)
+                .args([
                 "-D",
                 &pg_data.to_string_lossy(),
                 "-U",
@@ -328,7 +329,8 @@ impl LocalServerManager {
             );
             let pg_log = logs_dir.join("postgres.log");
             let mut cmd = Command::new(&pg_ctl_exe);
-            cmd.args([
+            cmd.current_dir(&bundled.pg_bin_dir)
+                .args([
                 "-D",
                 &pg_data.to_string_lossy(),
                 "-l",
@@ -373,7 +375,8 @@ impl LocalServerManager {
         // 3. Ensure database exists (idempotent; ignore only "already exists")
         if createdb_exe.exists() {
             let mut cmd = Command::new(&createdb_exe);
-            cmd.args([
+            cmd.current_dir(&bundled.pg_bin_dir)
+                .args([
                 "-h",
                 "127.0.0.1",
                 "-p",
@@ -601,10 +604,13 @@ impl LocalServerManager {
 }
 
 fn stop_postgres_dir(bin_dir: &Path, pg_data: &Path) {
-    let pg_ctl = bin_path(bin_dir, "pg_ctl");
-    if pg_ctl.exists() && pg_data.join("PG_VERSION").exists() {
+    let clean_bin = strip_verbatim_prefix(bin_dir);
+    let clean_data = strip_verbatim_prefix(pg_data);
+    let pg_ctl = bin_path(&clean_bin, "pg_ctl");
+    if pg_ctl.exists() && clean_data.join("PG_VERSION").exists() {
         let mut cmd = Command::new(&pg_ctl);
-        cmd.args(["-D", &pg_data.to_string_lossy(), "-m", "fast", "-w", "stop"])
+        cmd.current_dir(&clean_bin)
+            .args(["-D", &clean_data.to_string_lossy(), "-m", "fast", "-w", "stop"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -613,14 +619,32 @@ fn stop_postgres_dir(bin_dir: &Path, pg_data: &Path) {
     }
 }
 
+/// Strips Windows extended-length verbatim path prefixes (`\\?\` / `//?/`) returned by Tauri v2
+/// `resource_dir()`, which break PostgreSQL `initdb.exe`/`pg_ctl.exe` when spawning `postgres.exe`.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix("//?/UNC/") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else if let Some(rest) = raw.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    PathBuf::from(stripped)
+}
+
 fn resolve_data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(local).join("ReversidePOS");
+            return strip_verbatim_prefix(&PathBuf::from(local).join("ReversidePOS"));
         }
         if let Ok(app) = std::env::var("APPDATA") {
-            return PathBuf::from(app).join("ReversidePOS");
+            return strip_verbatim_prefix(&PathBuf::from(app).join("ReversidePOS"));
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -651,27 +675,34 @@ fn bin_path(bin_dir: &Path, name: &str) -> PathBuf {
 
 fn discover_bundled_paths(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> Option<BundledPaths> {
     let backend_name = exe_name("pos-backend");
+    let exe_clean = exe_dir.map(strip_verbatim_prefix);
+    let res_clean = resource_dir.map(strip_verbatim_prefix);
+
     let mut backend_candidates = Vec::new();
-    if let Some(dir) = exe_dir {
+    if let Some(ref dir) = exe_clean {
         backend_candidates.push(dir.join(&backend_name));
     }
-    if let Some(dir) = resource_dir {
+    if let Some(ref dir) = res_clean {
         backend_candidates.push(dir.join(&backend_name));
         backend_candidates.push(dir.join("binaries").join(&backend_name));
     }
-    let backend_exe = backend_candidates.into_iter().find(|p| p.exists())?;
+    let backend_exe = backend_candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| strip_verbatim_prefix(&p))?;
 
     let mut pg_candidates = Vec::new();
-    if let Some(dir) = resource_dir {
+    if let Some(ref dir) = exe_clean {
+        pg_candidates.push(dir.join("pgsql").join("bin"));
+    }
+    if let Some(ref dir) = res_clean {
         pg_candidates.push(dir.join("pgsql").join("bin"));
         pg_candidates.push(dir.join("resources").join("pgsql").join("bin"));
     }
-    if let Some(dir) = exe_dir {
-        pg_candidates.push(dir.join("pgsql").join("bin"));
-    }
     let pg_bin_dir = pg_candidates
         .into_iter()
-        .find(|d| bin_path(d, "postgres").exists() && bin_path(d, "initdb").exists())?;
+        .find(|d| bin_path(d, "postgres").exists() && bin_path(d, "initdb").exists())
+        .map(|d| strip_verbatim_prefix(&d))?;
 
     Some(BundledPaths {
         backend_exe,
@@ -789,6 +820,9 @@ fn wait_for_postgres(pg_isready_exe: &Path, port: u16, timeout: Duration) -> Res
     while Instant::now() < deadline {
         if pg_isready_exe.exists() {
             let mut cmd = Command::new(pg_isready_exe);
+            if let Some(parent) = pg_isready_exe.parent() {
+                cmd.current_dir(parent);
+            }
             cmd.args(["-h", "127.0.0.1", "-p", &port.to_string(), "-U", DB_USER])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -909,5 +943,25 @@ mod tests {
         assert_eq!(c1.db_password.len(), 32);
         assert_eq!(c1.webhook_secret.len(), 64);
         assert_ne!(c1.db_password, c2.db_password);
+    }
+
+    #[test]
+    fn test_strip_verbatim_prefix() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Program Files\Reverside POS\pgsql\bin")),
+            PathBuf::from(r"C:\Program Files\Reverside POS\pgsql\bin")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("//?/C:/Program Files/Reverside POS")),
+            PathBuf::from("C:/Program Files/Reverside POS")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\pgsql")),
+            PathBuf::from(r"\\server\share\pgsql")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Program Files\Reverside POS")),
+            PathBuf::from(r"C:\Program Files\Reverside POS")
+        );
     }
 }
