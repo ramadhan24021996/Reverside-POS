@@ -33,7 +33,7 @@ pub async fn submit_order_and_route_tx(
 ) -> AppResult<SubmitResult> {
     let ord = sqlx::query(
         r#"
-        SELECT id, outlet_id, order_number, order_type, table_id, status
+        SELECT id, outlet_id, order_number, order_type, order_channel, external_order_ref, table_id, created_by, status
         FROM orders
         WHERE id = $1
         FOR UPDATE
@@ -47,8 +47,23 @@ pub async fn submit_order_and_route_tx(
     let outlet_id: Uuid = ord.get("outlet_id");
     let order_number: String = ord.get("order_number");
     let order_type: String = ord.get("order_type");
+    let order_channel: Option<String> = ord.get("order_channel");
+    let external_order_ref: Option<String> = ord.get("external_order_ref");
     let table_id: Option<Uuid> = ord.get("table_id");
+    let created_by: Option<Uuid> = ord.get("created_by");
     let current_status: String = ord.get("status");
+
+    let actor_display_name: String = if let Some(uid) = created_by {
+        sqlx::query_scalar::<_, String>("SELECT full_name FROM users WHERE id = $1")
+            .bind(uid)
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or_else(|| actor_username.to_string())
+    } else {
+        actor_username.to_string()
+    };
+    let wib_offset = chrono::FixedOffset::east_opt(7 * 3600).expect("valid WIB offset");
+    let ordered_at_wib = Utc::now().with_timezone(&wib_offset).format("%H:%M WIB").to_string();
 
     if matches!(current_status.as_str(), "CANCELLED" | "REJECTED" | "COMPLETED") {
         return Err(AppError::conflict(format!(
@@ -183,7 +198,11 @@ pub async fn submit_order_and_route_tx(
                 "ticket_number": ticket_number,
                 "order_number": order_number,
                 "order_type": order_type,
+                "order_channel": order_channel,
+                "external_order_ref": external_order_ref,
                 "table_code": table_code,
+                "actor_name": actor_display_name,
+                "ordered_at_wib": ordered_at_wib,
                 "items": ticket_items_json,
             }),
         )
@@ -440,7 +459,7 @@ pub async fn finalize_verified_payment_tx(
         r#"
         SELECT p.id, p.outlet_id, p.order_id, p.payment_ref, p.method, p.provider, p.provider_mode,
                p.amount, p.tendered_amount, p.change_amount, p.verified_at,
-               o.order_number, o.order_type, o.table_id, o.member_id, o.customer_id,
+               o.order_number, o.order_type, o.order_channel, o.external_order_ref, o.table_id, o.member_id, o.customer_id,
                o.subtotal, o.discount_amount, o.loyalty_discount_amount,
                o.service_charge_rate, o.service_charge_amount, o.tax_rate, o.tax_amount, o.total_amount,
                o.status AS order_status
@@ -457,6 +476,9 @@ pub async fn finalize_verified_payment_tx(
     let outlet_id: Uuid = prow.get("outlet_id");
     let order_id: Uuid = prow.get("order_id");
     let order_number: String = prow.get("order_number");
+    let order_type: String = prow.get("order_type");
+    let order_channel: Option<String> = prow.get("order_channel");
+    let external_order_ref: Option<String> = prow.get("external_order_ref");
     let table_id: Option<Uuid> = prow.get("table_id");
     let member_id: Option<Uuid> = prow.get("member_id");
     let subtotal: Decimal = prow.get("subtotal");
@@ -548,6 +570,16 @@ pub async fn finalize_verified_payment_tx(
             }));
         }
 
+        let cashier_name: Option<String> = if let Some(aid) = actor_id {
+            sqlx::query_scalar::<_, String>("SELECT full_name FROM users WHERE id = $1")
+                .bind(aid)
+                .fetch_optional(&mut **tx)
+                .await?
+                .or_else(|| actor_username.map(str::to_string))
+        } else {
+            actor_username.map(str::to_string)
+        };
+
         let receipt_number = format!(
             "RCP-{}-{}",
             Utc::now().format("%Y%m%d"),
@@ -556,6 +588,10 @@ pub async fn finalize_verified_payment_tx(
         let snapshot = json!({
             "receipt_number": receipt_number,
             "order_number": order_number,
+            "order_type": order_type,
+            "order_channel": order_channel,
+            "external_order_ref": external_order_ref,
+            "cashier_name": cashier_name,
             "payment_ref": payment_ref,
             "outlet_name": outlet.get::<String, _>("name"),
             "outlet_address": outlet.get::<Option<String>, _>("address"),

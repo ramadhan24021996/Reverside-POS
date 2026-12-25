@@ -208,6 +208,22 @@ pub fn build_kitchen_ticket_escpos(paper_width: i32, payload: &Value, auto_cut: 
         .get("order_type")
         .and_then(|v| v.as_str())
         .unwrap_or("DINE_IN");
+    let order_channel = payload
+        .get("order_channel")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let external_order_ref = payload
+        .get("external_order_ref")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let actor_name = payload
+        .get("actor_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let ordered_at_wib = payload
+        .get("ordered_at_wib")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
     let table_code = payload.get("table_code").and_then(|v| v.as_str());
     let is_fallback = payload
         .get("fallback_from")
@@ -232,11 +248,26 @@ pub fn build_kitchen_ticket_escpos(paper_width: i32, payload: &Value, auto_cut: 
     push_sep(&mut buf, w, '=');
     push_line(&mut buf, &format_two_col("Tiket:", ticket_no, w));
     push_line(&mut buf, &format_two_col("Order:", order_no, w));
-    push_line(&mut buf, &format_two_col("Tipe:", order_type, w));
+    let type_display = match order_channel {
+        Some(ch) => format!("{order_type} ({ch})"),
+        None => order_type.to_string(),
+    };
+    push_line(&mut buf, &format_two_col("Tipe:", &type_display, w));
+    if let Some(ext_ref) = external_order_ref {
+        set_bold(&mut buf, true);
+        push_line(&mut buf, &format_two_col("Ref:", ext_ref, w));
+        set_bold(&mut buf, false);
+    }
     if let Some(tbl) = table_code {
         set_bold(&mut buf, true);
         push_line(&mut buf, &format_two_col("Meja:", tbl, w));
         set_bold(&mut buf, false);
+    }
+    if let Some(actor) = actor_name {
+        push_line(&mut buf, &format_two_col("Oleh:", actor, w));
+    }
+    if let Some(jam) = ordered_at_wib {
+        push_line(&mut buf, &format_two_col("Jam:", jam, w));
     }
     push_sep(&mut buf, w, '-');
 
@@ -318,6 +349,15 @@ pub fn build_receipt_escpos(
     push_sep(&mut buf, w, '=');
     push_line(&mut buf, &format_two_col("Struk:", receipt_no, w));
     push_line(&mut buf, &format_two_col("Order:", order_no, w));
+    if let Some(ch) = snap.get("order_channel").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        push_line(&mut buf, &format_two_col("Channel:", ch, w));
+    }
+    if let Some(ext_ref) = snap.get("external_order_ref").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        push_line(&mut buf, &format_two_col("Ref:", ext_ref, w));
+    }
+    if let Some(cashier) = snap.get("cashier_name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        push_line(&mut buf, &format_two_col("Kasir:", cashier, w));
+    }
     push_line(&mut buf, &format_two_col("Metode:", method, w));
     push_sep(&mut buf, w, '-');
 
@@ -674,7 +714,11 @@ mod tests {
             "station_code": "KITCHEN",
             "ticket_number": "TKT-KITCHEN-1234",
             "order_number": "ORD-0001",
-            "order_type": "DINE_IN",
+            "order_type": "ONLINE",
+            "order_channel": "ONLINE_GOFOOD",
+            "external_order_ref": "GF-12345",
+            "actor_name": "Nadia Kasir",
+            "ordered_at_wib": "17:00 WIB",
             "table_code": "A01",
             "items": [
                 { "quantity": 2, "name": "Nasi Goreng", "modifiers": "Pedas", "notes": "Tanpa daun bawang" }
@@ -686,6 +730,10 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("KITCHEN"));
         assert!(text.contains("ORD-0001"));
+        assert!(text.contains("ONLINE_GOFOOD"));
+        assert!(text.contains("GF-12345"));
+        assert!(text.contains("Nadia Kasir"));
+        assert!(text.contains("17:00 WIB"));
         assert!(text.contains("A01"));
         assert!(text.contains("2x Nasi Goreng"));
         assert!(text.contains("+ Pedas"));
@@ -699,6 +747,9 @@ mod tests {
                 "outlet_name": "Kedai Test",
                 "receipt_number": "RCP-20261225-ABC123",
                 "order_number": "ORD-0099",
+                "order_channel": "ONLINE_GRABFOOD",
+                "external_order_ref": "GRB-7788",
+                "cashier_name": "Nadia Kasir",
                 "payment_method": "CASH",
                 "items": [
                     { "quantity": 1, "name": "Kopi Susu", "line_total": "25000", "modifiers": ["Less Sugar"] }
@@ -719,6 +770,9 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("Kedai Test"));
         assert!(text.contains("RCP-20261225-ABC123"));
+        assert!(text.contains("ONLINE_GRABFOOD"));
+        assert!(text.contains("GRB-7788"));
+        assert!(text.contains("Nadia Kasir"));
         assert!(text.contains("Rp 27.750"));
         assert!(text.contains("Rp 22.250"));
         assert!(text.contains("Terima kasih!"));

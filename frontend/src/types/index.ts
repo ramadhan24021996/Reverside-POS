@@ -154,7 +154,10 @@ export interface PrepItem {
   order_id: string;
   order_number: string;
   order_type: string;
+  order_channel?: string | null;
+  external_order_ref?: string | null;
   table_code?: string;
+  created_by_name?: string | null;
   station_code: 'KITCHEN' | 'BAR';
   product_name: string;
   quantity: number;
@@ -199,6 +202,10 @@ export interface ReceiptRecord {
   snapshot: {
     receipt_number: string;
     order_number: string;
+    order_type?: string;
+    order_channel?: string | null;
+    external_order_ref?: string | null;
+    cashier_name?: string | null;
     payment_ref: string;
     outlet_name: string;
     outlet_address?: string;

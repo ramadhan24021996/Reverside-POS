@@ -355,13 +355,25 @@ export const StationOrderBoard: React.FC<{
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-stone-900">
-                      {it.table_code ? `Meja ${it.table_code}` : 'Takeaway'}
+                      {it.table_code
+                        ? `Meja ${it.table_code}`
+                        : it.order_type === 'ONLINE'
+                        ? `Online${it.order_channel ? ` · ${it.order_channel.replace(/^ONLINE_/, '')}` : ''}`
+                        : 'Takeaway'}
                     </span>
                     <span className="text-[11px] font-mono text-stone-500">
                       {formatElapsed(it.created_at)}
                     </span>
                   </div>
                   <p className="text-[11px] text-stone-400">{it.order_number} · {it.ticket_number}</p>
+                  {(it.external_order_ref || it.created_by_name) && (
+                    <p className="text-[11px] text-stone-600 mt-0.5 flex flex-wrap gap-x-2">
+                      {it.external_order_ref && (
+                        <span className="font-semibold text-amber-700">Ref: {it.external_order_ref}</span>
+                      )}
+                      {it.created_by_name && <span>Oleh: {it.created_by_name}</span>}
+                    </p>
+                  )}
                   <div className="mt-2">
                     <p className={`text-sm font-bold ${it.status === 'CANCELLED' ? 'line-through text-red-700' : 'text-stone-900'}`}>
                       {it.quantity}× {it.product_name}
@@ -432,6 +444,15 @@ export const ReceiptPreviewModal: React.FC<{
           <div className="py-2 border-b border-dashed border-stone-400 space-y-0.5 text-[11px]">
             <div className="flex justify-between"><span>No. Struk:</span><span>{s.receipt_number}</span></div>
             <div className="flex justify-between"><span>Order:</span><span>{s.order_number}</span></div>
+            {s.order_channel && (
+              <div className="flex justify-between"><span>Channel:</span><span>{s.order_channel.replace(/^ONLINE_/, '')}</span></div>
+            )}
+            {s.external_order_ref && (
+              <div className="flex justify-between font-semibold"><span>Ref:</span><span>{s.external_order_ref}</span></div>
+            )}
+            {s.cashier_name && (
+              <div className="flex justify-between"><span>Kasir:</span><span>{s.cashier_name}</span></div>
+            )}
             <div className="flex justify-between"><span>Waktu:</span><span>{formatDateTime(s.issued_at)}</span></div>
             <div className="flex justify-between"><span>Metode:</span><span>{s.payment_method} ({s.provider_mode})</span></div>
             {receipt.reprint_count > 0 && (

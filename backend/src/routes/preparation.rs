@@ -44,11 +44,13 @@ async fn get_station_queue(
         SELECT pi.id, pi.ticket_id, pi.order_id, pi.order_item_id, pi.station_code,
                pi.product_name, pi.quantity, pi.modifiers_text, pi.notes, pi.status,
                pi.issue_flag, pi.started_at, pi.ready_at, pi.created_at,
-               o.order_number, o.order_type, t.table_code, pt.ticket_number
+               o.order_number, o.order_type, o.order_channel, o.external_order_ref,
+               t.table_code, pt.ticket_number, u.full_name AS created_by_name
         FROM preparation_items pi
         JOIN orders o ON o.id = pi.order_id
         JOIN preparation_tickets pt ON pt.id = pi.ticket_id
         LEFT JOIN dining_tables t ON t.id = o.table_id
+        LEFT JOIN users u ON u.id = o.created_by
         WHERE pt.outlet_id = $1
           AND pi.station_code = $2
           AND pi.created_at >= NOW() - INTERVAL '24 hours'
@@ -79,7 +81,10 @@ async fn get_station_queue(
                     "order_id": r.get::<Uuid, _>("order_id"),
                     "order_number": r.get::<String, _>("order_number"),
                     "order_type": r.get::<String, _>("order_type"),
+                    "order_channel": r.get::<Option<String>, _>("order_channel"),
+                    "external_order_ref": r.get::<Option<String>, _>("external_order_ref"),
                     "table_code": r.get::<Option<String>, _>("table_code"),
+                    "created_by_name": r.get::<Option<String>, _>("created_by_name"),
                     "station_code": r.get::<String, _>("station_code"),
                     "product_name": r.get::<String, _>("product_name"),
                     "quantity": r.get::<i32, _>("quantity"),
