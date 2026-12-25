@@ -2,6 +2,7 @@ pub mod audit;
 pub mod auth;
 pub mod catalog;
 pub mod customers;
+pub mod email;
 pub mod integrations;
 pub mod inventory;
 pub mod orders;
@@ -31,6 +32,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(payments::router())
         .merge(shifts::router())
         .merge(receipts::router())
+        .merge(email::router())
         .merge(inventory::router())
         .merge(reports::router())
         .merge(audit::router())

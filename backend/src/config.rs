@@ -53,6 +53,13 @@ pub struct Config {
     pub midtrans_api_base_url: Option<String>,
     pub midtrans_http_timeout_secs: u64,
     pub midtrans_payment_expiry_mins: i64,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_tls_mode: String,
+    pub smtp_username: String,
+    pub smtp_password: String,
+    pub smtp_from_email: String,
+    pub smtp_from_name: String,
 }
 
 impl Config {
@@ -326,6 +333,24 @@ impl Config {
             .and_then(|v| v.parse::<i64>().ok())
             .map(|v| v.clamp(1, 1440))
             .unwrap_or(15);
+        let smtp_host = env::var("SMTP_HOST").unwrap_or_default().trim().to_string();
+        let smtp_port = env::var("SMTP_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|&p| p >= 1)
+            .unwrap_or(587);
+        let smtp_tls_mode = env::var("SMTP_TLS_MODE")
+            .unwrap_or_else(|_| "STARTTLS".to_string())
+            .trim()
+            .to_uppercase();
+        let smtp_username = env::var("SMTP_USERNAME").unwrap_or_default().trim().to_string();
+        let smtp_password = env::var("SMTP_PASSWORD").unwrap_or_default();
+        let smtp_from_email = env::var("SMTP_FROM_EMAIL").unwrap_or_default().trim().to_string();
+        let smtp_from_name = env::var("SMTP_FROM_NAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Reverside POS".to_string());
 
         Self {
             app_env,
@@ -369,6 +394,13 @@ impl Config {
             midtrans_api_base_url,
             midtrans_http_timeout_secs,
             midtrans_payment_expiry_mins,
+            smtp_host,
+            smtp_port,
+            smtp_tls_mode,
+            smtp_username,
+            smtp_password,
+            smtp_from_email,
+            smtp_from_name,
         }
     }
 }
@@ -442,6 +474,13 @@ mod tests {
             midtrans_api_base_url: None,
             midtrans_http_timeout_secs: 15,
             midtrans_payment_expiry_mins: 15,
+            smtp_host: String::new(),
+            smtp_port: 587,
+            smtp_tls_mode: "STARTTLS".to_string(),
+            smtp_username: String::new(),
+            smtp_password: String::new(),
+            smtp_from_email: String::new(),
+            smtp_from_name: "Reverside POS".to_string(),
         }
     }
 

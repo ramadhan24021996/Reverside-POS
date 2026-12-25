@@ -21,6 +21,8 @@ pub enum AppError {
     TooManyRequests(String, u64),
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("Bad gateway: {0}")]
+    BadGateway(String),
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -55,6 +57,9 @@ impl AppError {
     pub fn too_many_requests(msg: impl Into<String>, retry_after_secs: u64) -> Self {
         Self::TooManyRequests(msg.into(), retry_after_secs)
     }
+    pub fn bad_gateway(msg: impl Into<String>) -> Self {
+        Self::BadGateway(msg.into())
+    }
 }
 
 impl IntoResponse for AppError {
@@ -84,6 +89,7 @@ impl IntoResponse for AppError {
                     None,
                 )
             }
+            AppError::BadGateway(m) => (StatusCode::BAD_GATEWAY, "BAD_GATEWAY", m.clone(), None),
             AppError::Internal(m) => {
                 tracing::error!(error = %m, "Internal error");
                 (

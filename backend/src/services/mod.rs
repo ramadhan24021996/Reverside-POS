@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod email;
 pub mod gowa;
 pub mod inventory;
 pub mod loyalty;

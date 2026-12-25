@@ -294,3 +294,18 @@ export interface ShiftRecord {
   opened_at: string;
   closed_at?: string;
 }
+
+export interface SmtpSettings {
+  outlet_id: string;
+  enabled: boolean;
+  host: string;
+  port: number;
+  tls_mode: 'STARTTLS' | 'TLS' | 'NONE';
+  username: string;
+  has_password: boolean;
+  from_email: string;
+  from_name: string;
+  updated_at?: string | null;
+  env_configured: boolean;
+  effective_source: 'DATABASE' | 'ENV' | 'NONE';
+}

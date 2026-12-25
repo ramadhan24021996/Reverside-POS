@@ -547,6 +547,13 @@ mod tests {
             midtrans_api_base_url: None,
             midtrans_http_timeout_secs: 15,
             midtrans_payment_expiry_mins: 15,
+            smtp_host: String::new(),
+            smtp_port: 587,
+            smtp_tls_mode: "STARTTLS".to_string(),
+            smtp_username: String::new(),
+            smtp_password: String::new(),
+            smtp_from_email: String::new(),
+            smtp_from_name: "Reverside POS".to_string(),
         };
         let p = MidtransProvider::from_config(&cfg);
         let body = r#"{"order_id":"O1","status_code":"200","gross_amount":"25000.00","transaction_status":"settlement","signature_key":"bad"}"#;

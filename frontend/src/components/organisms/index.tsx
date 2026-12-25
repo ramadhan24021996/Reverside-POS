@@ -429,9 +429,28 @@ export const ReceiptPreviewModal: React.FC<{
   receipt: ReceiptRecord | null;
   onClose: () => void;
   onReprint?: (id: string) => void;
-}> = ({ receipt, onClose, onReprint }) => {
+  onEmail?: (id: string, toEmail: string) => Promise<void>;
+}> = ({ receipt, onClose, onReprint, onEmail }) => {
+  const [emailInput, setEmailInput] = React.useState('');
+  const [sendingEmail, setSendingEmail] = React.useState(false);
+
+  React.useEffect(() => {
+    setEmailInput('');
+    setSendingEmail(false);
+  }, [receipt?.id]);
+
   if (!receipt) return null;
   const s = receipt.snapshot;
+  const handleSendEmail = async () => {
+    if (!onEmail || !emailInput.trim()) return;
+    setSendingEmail(true);
+    try {
+      await onEmail(receipt.id, emailInput.trim());
+      setEmailInput('');
+    } finally {
+      setSendingEmail(false);
+    }
+  };
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-white rounded-xl max-w-sm w-full shadow-2xl border border-stone-200 overflow-hidden">
@@ -496,6 +515,25 @@ export const ReceiptPreviewModal: React.FC<{
             {s.footer || 'Terima kasih atas kunjungan Anda!'}
           </p>
         </div>
+        {onEmail && (
+          <div className="px-4 py-2.5 bg-stone-50 border-t border-stone-200 flex gap-2">
+            <input
+              type="email"
+              placeholder="email.pelanggan@contoh.com"
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-stone-300 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={sendingEmail || !emailInput.trim()}
+              onClick={handleSendEmail}
+            >
+              {sendingEmail ? 'Kirim...' : 'Email'}
+            </Button>
+          </div>
+        )}
         <div className="px-4 py-3 bg-stone-50 border-t border-stone-200 flex justify-end gap-2">
           <Button variant="secondary" size="sm" onClick={onClose}>Tutup</Button>
           {onReprint && (
