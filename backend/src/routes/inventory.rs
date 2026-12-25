@@ -223,6 +223,16 @@ async fn update_ingredient(
             return Err(AppError::bad_request("Nama bahan tidak boleh kosong"));
         }
     }
+    if let Some(ms) = req.min_stock {
+        if ms < dec!(0) {
+            return Err(AppError::bad_request("Stok minimum tidak boleh negatif"));
+        }
+    }
+    if let Some(cpu) = req.cost_per_unit {
+        if cpu < dec!(0) {
+            return Err(AppError::bad_request("Harga beli satuan tidak boleh negatif"));
+        }
+    }
     let res = sqlx::query(
         r#"
         UPDATE ingredients

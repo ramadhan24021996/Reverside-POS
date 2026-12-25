@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Send, CreditCard, Trash2, CheckCircle2, Banknote, QrCode, RefreshCw, XCircle } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -63,6 +63,9 @@ export const POSPage: React.FC = () => {
   const [activeOrder, setActiveOrder] = useState<{ id: string; order_number: string; total_amount: string } | null>(null);
   const [payMethod, setPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD' | 'CREDIT_CARD'>('CASH');
   const [tendered, setTendered] = useState<string>('');
+  // Reuse idempotency key across retries of the exact same cart/order until success or payload change
+  const orderIdemRef = useRef<{ sig: string; key: string } | null>(null);
+  const payIdemRef = useRef<{ sig: string; key: string } | null>(null);
   const [pendingEpay, setPendingEpay] = useState<any | null>(null);
   const [epayCountdown, setEpayCountdown] = useState<number | null>(null);
   const [receipt, setReceipt] = useState<ReceiptRecord | null>(null);
@@ -189,26 +192,32 @@ export const POSPage: React.FC = () => {
     setNotice(null);
     try {
       const selectedCust = customers.find((c) => c.id === customerId);
+      const orderBody = {
+        order_type: orderType,
+        order_channel: orderType === 'ONLINE' ? orderChannel : null,
+        external_order_ref: orderType === 'ONLINE' && externalOrderRef.trim() ? externalOrderRef.trim() : null,
+        table_id: orderType === 'DINE_IN' ? tableId : null,
+        customer_id: customerId || null,
+        member_id: selectedCust?.member_id || null,
+        notes: orderNotes || null,
+        submit_immediately: true,
+        items: cart.map((c) => ({
+          product_id: c.product.id,
+          quantity: c.quantity,
+          modifier_option_ids: c.selectedModifiers.map((m) => m.id),
+          notes: c.notes || null,
+        })),
+      };
+      const orderSig = JSON.stringify(orderBody);
+      if (!orderIdemRef.current || orderIdemRef.current.sig !== orderSig) {
+        orderIdemRef.current = { sig: orderSig, key: newIdempotencyKey('ord') };
+      }
       const res = await apiFetch('/orders', {
         method: 'POST',
-        idempotencyKey: newIdempotencyKey('ord'),
-        body: JSON.stringify({
-          order_type: orderType,
-          order_channel: orderType === 'ONLINE' ? orderChannel : null,
-          external_order_ref: orderType === 'ONLINE' && externalOrderRef.trim() ? externalOrderRef.trim() : null,
-          table_id: orderType === 'DINE_IN' ? tableId : null,
-          customer_id: customerId || null,
-          member_id: selectedCust?.member_id || null,
-          notes: orderNotes || null,
-          submit_immediately: true,
-          items: cart.map((c) => ({
-            product_id: c.product.id,
-            quantity: c.quantity,
-            modifier_option_ids: c.selectedModifiers.map((m) => m.id),
-            notes: c.notes || null,
-          })),
-        }),
+        idempotencyKey: orderIdemRef.current.key,
+        body: orderSig,
       });
+      orderIdemRef.current = null;
       const warnText = res.inventory_warnings?.length
         ? ` | Peringatan: ${res.inventory_warnings.join('; ')}`
         : '';
@@ -246,14 +255,19 @@ export const POSPage: React.FC = () => {
     if (!activeOrder) return;
     setSubmitting(true);
     try {
+      const paySig = `CASH:${activeOrder.id}:${tendered}`;
+      if (!payIdemRef.current || payIdemRef.current.sig !== paySig) {
+        payIdemRef.current = { sig: paySig, key: newIdempotencyKey('pay') };
+      }
       const res = await apiFetch('/payments/cash', {
         method: 'POST',
-        idempotencyKey: newIdempotencyKey('pay'),
+        idempotencyKey: payIdemRef.current.key,
         body: JSON.stringify({
           order_id: activeOrder.id,
           tendered_amount: tendered,
         }),
       });
+      payIdemRef.current = null;
       const rec = await apiFetch<ReceiptRecord>(`/receipts/${res.receipt_id}`);
       setReceipt(rec);
       const warn = res.inventory_warnings?.length ? ` · ${res.inventory_warnings.join('; ')}` : '';
