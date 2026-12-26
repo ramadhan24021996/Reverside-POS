@@ -320,6 +320,7 @@ Reverside-POS/
 ## Dokumentasi Terkait
 
 - [Laporan Knowledge Graph & Impact Analysis](docs/REVERSIDE_POS_KNOWLEDGE_GRAPH_REPORT.md)
+- [Matriks Kegagalan & Pemulihan Sistem (Runbook)](docs/REVERSIDE_POS_SYSTEM_FAILURE_RECOVERY_MATRIX.md)
 - [Panduan Server Ubuntu + Client Installer Tauri](docs/Reverside-POS-Ubuntu-Server-Client.md)
 - [Laporan Audit Keamanan Mendalam](docs/DEEP_SECURITY_AUDIT_REPORT.md)
 - [Panduan Perbaikan Production](docs/PRODUCTION_FIX_PLAN.md)

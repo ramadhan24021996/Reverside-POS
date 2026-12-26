@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { apiFetch, getApiBaseUrl, setApiBaseUrl, getToken, setToken, ApiError } from './api';
+import { isVersionBelow } from './desktop';
 
 describe('api helpers', () => {
   beforeEach(() => {
@@ -55,5 +56,11 @@ describe('api helpers', () => {
     expect(getToken()).toBeNull();
     expect(listener).toHaveBeenCalledTimes(1);
     window.removeEventListener('pos:unauthorized', listener);
+  });
+
+  it('compares semantic versions for client compatibility', () => {
+    expect(isVersionBelow('1.0.0', '1.1.0')).toBe(true);
+    expect(isVersionBelow('1.0.0', '1.0.0')).toBe(false);
+    expect(isVersionBelow('v1.2.0', '1.1.5')).toBe(false);
   });
 });

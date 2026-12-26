@@ -48,10 +48,17 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 async fn health() -> Json<Value> {
+    let minimum_client_version = std::env::var("MINIMUM_CLIENT_VERSION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1.0.0".to_string());
     Json(json!({
         "status": "ok",
         "service": "pos-backend",
         "version": env!("CARGO_PKG_VERSION"),
+        "api_version": "v1",
+        "minimum_client_version": minimum_client_version,
     }))
 }
 

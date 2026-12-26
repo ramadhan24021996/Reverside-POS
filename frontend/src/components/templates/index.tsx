@@ -1,7 +1,8 @@
 import React from 'react';
 import { ApplicationHeader, ApplicationSidebar, type PageKey } from '../organisms';
 import { UpdateBanner } from '../molecules/UpdateBanner';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, getApiBaseUrl } from '../../lib/api';
+import { CLIENT_APP_VERSION, isVersionBelow } from '../../lib/desktop';
 import type { OutletSettings, UserInfo } from '../../types';
 
 // ─── AuthenticationTemplate ───────────────────────────────────
@@ -34,6 +35,7 @@ export const AppShellTemplate: React.FC<{
 }> = ({ title, user, active, connected, onSelect, onLogout, children }) => {
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [outletInfo, setOutletInfo] = React.useState<{ name?: string; phone?: string }>({});
+  const [versionWarning, setVersionWarning] = React.useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
     try {
       return localStorage.getItem('pos_sidebar_hidden') === 'true';
@@ -63,6 +65,21 @@ export const AppShellTemplate: React.FC<{
       }
     };
     window.addEventListener('pos:outlet-updated', onOutletUpdated);
+
+    fetch(`${getApiBaseUrl()}/health`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h: { minimum_client_version?: string; api_version?: string } | null) => {
+        if (!activeReq || !h?.minimum_client_version) return;
+        if (isVersionBelow(CLIENT_APP_VERSION, h.minimum_client_version)) {
+          setVersionWarning(
+            `Versi aplikasi desktop (v${CLIENT_APP_VERSION}) di bawah batas minimum server (v${h.minimum_client_version}). Segera perbarui aplikasi.`
+          );
+        }
+      })
+      .catch(() => {
+        // ignore network errors during background compatibility check
+      });
+
     return () => {
       activeReq = false;
       window.removeEventListener('pos:outlet-updated', onOutletUpdated);
@@ -104,7 +121,14 @@ export const AppShellTemplate: React.FC<{
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={toggleSidebar}
         />
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">{children}</main>
+        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+          {versionWarning && (
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+              {versionWarning}
+            </div>
+          )}
+          {children}
+        </main>
       </div>
       <UpdateBanner />
     </div>
