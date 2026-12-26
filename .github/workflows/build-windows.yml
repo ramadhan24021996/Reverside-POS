@@ -12,6 +12,10 @@ on:
         description: "Default Backend API Base URL (contoh: http://100.100.10.95:8080 atau https://pos.domain.com)"
         required: true
         default: "http://100.100.10.95:8080"
+      lan_api_base_url:
+        description: "URL Cadangan LAN otomatis saat domain/internet putus"
+        required: false
+        default: "http://100.100.10.95:8080"
       release_tag:
         description: "Opsional: Tag GitHub Release (contoh: v1.0.0) untuk publish .exe/.msi + latest.json"
         required: false
@@ -133,6 +137,7 @@ jobs:
         shell: pwsh
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+          VITE_LAN_API_BASE_URL: ${{ github.event.inputs.lan_api_base_url }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |

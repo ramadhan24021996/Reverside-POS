@@ -19,6 +19,8 @@ vi.mock('../../lib/api', () => ({
   apiFetch: (...args: any[]) => apiFetchMock(...args),
   getApiBaseUrl: () => getApiBaseUrlMock(),
   setApiBaseUrl: (url: string | null) => setApiBaseUrlMock(url),
+  getLanFallbackUrl: () => '',
+  setLanFallbackUrl: vi.fn(),
 }));
 
 const getLocalServerStatusMock = vi.fn(() => Promise.resolve(null as any));

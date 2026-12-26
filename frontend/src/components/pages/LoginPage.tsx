@@ -4,7 +4,7 @@ import { AuthenticationTemplate } from '../templates';
 import { Button, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { useAuth } from '../../hooks/useAuth';
-import { apiFetch, getApiBaseUrl, setApiBaseUrl } from '../../lib/api';
+import { apiFetch, getApiBaseUrl, getLanFallbackUrl, setApiBaseUrl, setLanFallbackUrl } from '../../lib/api';
 import {
   getLocalServerStatus,
   restartLocalServer,
@@ -51,6 +51,7 @@ export const LoginPage: React.FC = () => {
   const [allowLan, setAllowLan] = useState(false);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
+  const [lanFallbackInput, setLanFallbackInput] = useState(() => getLanFallbackUrl());
   const [serverStatus, setServerStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [testingServer, setTestingServer] = useState(false);
 
@@ -221,6 +222,14 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
+    const normalizedLan = lanFallbackInput.trim().replace(/\/+$/, '');
+    if (normalizedLan && !/^https?:\/\/.+/.test(normalizedLan)) {
+      setServerStatus({ type: 'error', message: 'URL cadangan LAN harus diawali http:// atau https://' });
+      return;
+    }
+    setLanFallbackUrl(normalizedLan || null);
+    setLanFallbackInput(normalizedLan);
+
     setApiBaseUrl(normalized || null);
     setServerUrlInput(normalized);
     setShowServerConfig(false);
@@ -311,6 +320,14 @@ export const LoginPage: React.FC = () => {
                     value={serverUrlInput}
                     onChange={(e) => setServerUrlInput(e.target.value)}
                     placeholder="https://pos.namatoko.com"
+                    autoComplete="off"
+                  />
+                </FormField>
+                <FormField label="URL Cadangan LAN (otomatis jika domain/internet putus)">
+                  <TextInput
+                    value={lanFallbackInput}
+                    onChange={(e) => setLanFallbackInput(e.target.value)}
+                    placeholder="http://100.100.10.95:8080"
                     autoComplete="off"
                   />
                 </FormField>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ApplicationHeader, ApplicationSidebar, type PageKey } from '../organisms';
 import { UpdateBanner } from '../molecules/UpdateBanner';
-import { apiFetch, getApiBaseUrl } from '../../lib/api';
+import { apiFetch, getActiveLanFallback, getApiBaseUrl } from '../../lib/api';
 import { CLIENT_APP_VERSION, isVersionBelow } from '../../lib/desktop';
 import type { OutletSettings, UserInfo } from '../../types';
 
@@ -36,6 +36,7 @@ export const AppShellTemplate: React.FC<{
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [outletInfo, setOutletInfo] = React.useState<{ name?: string; phone?: string }>({});
   const [versionWarning, setVersionWarning] = React.useState<string | null>(null);
+  const [lanFailoverUrl, setLanFailoverUrl] = React.useState<string | null>(() => getActiveLanFallback());
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
     try {
       return localStorage.getItem('pos_sidebar_hidden') === 'true';
@@ -66,6 +67,12 @@ export const AppShellTemplate: React.FC<{
     };
     window.addEventListener('pos:outlet-updated', onOutletUpdated);
 
+    const onFailover = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ url?: string }>).detail;
+      if (detail?.url) setLanFailoverUrl(detail.url);
+    };
+    window.addEventListener('pos:api-failover', onFailover);
+
     fetch(`${getApiBaseUrl()}/health`)
       .then((r) => (r.ok ? r.json() : null))
       .then((h: { minimum_client_version?: string; api_version?: string } | null) => {
@@ -83,6 +90,7 @@ export const AppShellTemplate: React.FC<{
     return () => {
       activeReq = false;
       window.removeEventListener('pos:outlet-updated', onOutletUpdated);
+      window.removeEventListener('pos:api-failover', onFailover);
     };
   }, [user.id]);
 
@@ -122,6 +130,11 @@ export const AppShellTemplate: React.FC<{
           onExpandSidebar={toggleSidebar}
         />
         <main className="flex-1 overflow-y-auto p-4 md:p-6">
+          {lanFailoverUrl && (
+            <div className="mb-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900">
+              Domain utama tidak terjangkau — otomatis terhubung ke Server LAN ({lanFailoverUrl}). Semua transaksi tetap tersimpan di server utama.
+            </div>
+          )}
           {versionWarning && (
             <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
               {versionWarning}

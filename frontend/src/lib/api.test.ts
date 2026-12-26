@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { apiFetch, getApiBaseUrl, setApiBaseUrl, getToken, setToken, ApiError } from './api';
+import { apiFetch, getApiBaseUrl, setApiBaseUrl, setLanFallbackUrl, getToken, setToken, ApiError } from './api';
 import { isVersionBelow } from './desktop';
 
 describe('api helpers', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -62,5 +63,30 @@ describe('api helpers', () => {
     expect(isVersionBelow('1.0.0', '1.1.0')).toBe(true);
     expect(isVersionBelow('1.0.0', '1.0.0')).toBe(false);
     expect(isVersionBelow('v1.2.0', '1.1.5')).toBe(false);
+  });
+
+  it('automatically fails over to LAN fallback when primary domain is unreachable', async () => {
+    setApiBaseUrl('https://pos.namatoko.com');
+    setLanFallbackUrl('http://100.100.10.95:8080');
+    setToken('tok_lan');
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://pos.namatoko.com')) {
+        throw new TypeError('Failed to fetch');
+      }
+      if (u === 'http://100.100.10.95:8080/health') {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+      }
+      if (u === 'http://100.100.10.95:8080/api/v1/orders') {
+        return new Response(JSON.stringify({ id: 'ord-1' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const res = await apiFetch('/orders', { method: 'POST', idempotencyKey: 'idem-lan-1' });
+    expect(res).toEqual({ id: 'ord-1' });
+    expect(getApiBaseUrl()).toBe('http://100.100.10.95:8080');
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 });
