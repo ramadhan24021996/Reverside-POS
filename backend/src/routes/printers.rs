@@ -2,7 +2,9 @@ use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
     services::audit::write_audit,
-    services::printing::{build_test_ticket_escpos, send_escpos_lan},
+    services::printing::{
+        build_test_ticket_escpos, export_db_to_dconf, send_escpos_lan, sync_dconf_to_db,
+    },
     AppState,
 };
 pub use crate::services::printing::validate_lan_printer_target;
@@ -21,6 +23,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/printers", get(list_printers).post(create_printer))
         .route("/printers/jobs", get(list_print_jobs))
+        .route("/printers/dconf", get(get_printer_dconf))
+        .route("/printers/sync-dconf", post(sync_printer_dconf))
         .route(
             "/printers/:id",
             put(update_printer).delete(delete_printer),
@@ -184,6 +188,8 @@ async fn create_printer(
     )
     .await?;
 
+    let _ = export_db_to_dconf(&state.pool, &state.config.printer_dconf_path, auth.outlet_id).await;
+
     Ok(Json(json!({
         "id": id,
         "name": name,
@@ -264,6 +270,8 @@ async fn update_printer(
     )
     .await?;
 
+    let _ = export_db_to_dconf(&state.pool, &state.config.printer_dconf_path, auth.outlet_id).await;
+
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
@@ -296,7 +304,51 @@ async fn delete_printer(
     )
     .await?;
 
+    let _ = export_db_to_dconf(&state.pool, &state.config.printer_dconf_path, auth.outlet_id).await;
+
     Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+async fn get_printer_dconf(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("settings.manage")?;
+    let content = export_db_to_dconf(&state.pool, &state.config.printer_dconf_path, auth.outlet_id)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(Json(json!({
+        "path": state.config.printer_dconf_path,
+        "content": content,
+    })))
+}
+
+async fn sync_printer_dconf(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<Value>> {
+    auth.require_permission("settings.manage")?;
+    let synced = sync_dconf_to_db(&state.pool, &state.config.printer_dconf_path, auth.outlet_id)
+        .await
+        .map_err(AppError::bad_request)?;
+    write_audit(
+        &state.pool,
+        Some(auth.outlet_id),
+        Some(auth.user_id),
+        Some(&auth.username),
+        "PRINTER_DCONF_SYNCED",
+        "printers",
+        None,
+        "SUCCESS",
+        None,
+        Some(json!({ "synced": synced, "path": state.config.printer_dconf_path })),
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "synced": synced,
+        "path": state.config.printer_dconf_path,
+    })))
 }
 
 async fn test_printer(

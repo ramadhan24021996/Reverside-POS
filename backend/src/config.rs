@@ -60,6 +60,7 @@ pub struct Config {
     pub smtp_password: String,
     pub smtp_from_email: String,
     pub smtp_from_name: String,
+    pub printer_dconf_path: String,
 }
 
 impl Config {
@@ -351,6 +352,11 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Reverside POS".to_string());
+        let printer_dconf_path = env::var("PRINTER_DCONF_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/app/config/d.conf".to_string());
 
         Self {
             app_env,
@@ -401,6 +407,7 @@ impl Config {
             smtp_password,
             smtp_from_email,
             smtp_from_name,
+            printer_dconf_path,
         }
     }
 }
@@ -481,6 +488,7 @@ mod tests {
             smtp_password: String::new(),
             smtp_from_email: String::new(),
             smtp_from_name: "Reverside POS".to_string(),
+            printer_dconf_path: "/app/config/d.conf".to_string(),
         }
     }
 

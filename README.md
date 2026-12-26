@@ -184,8 +184,8 @@ cd Reverside-POS
 1. Buka tab **Actions** pada repositori GitHub.
 2. Pilih workflow **Build Windows Desktop (Tauri)** → **Run workflow**.
 3. Parameter yang tersedia:
-   - `bundle_local_server`: `true` *(bawaan)* untuk installer all-in-one (`pos-backend.exe` + PostgreSQL 16 Portable + DLL runtime VC++), atau `false` untuk installer klien tipis.
-   - `api_base_url`: alamat server bawaan untuk mode klien (misalnya `https://pos.namatoko.com` atau `http://192.168.1.10:8080`).
+   - `bundle_local_server`: `false` *(bawaan)* untuk installer klien tipis terhubung ke server Ubuntu, atau `true` untuk installer all-in-one (`pos-backend.exe` + PostgreSQL 16 Portable + DLL runtime VC++).
+   - `api_base_url`: alamat server bawaan untuk mode klien (bawaan: `http://100.100.10.95:8080`, atau ganti dengan domain HTTPS / IP LAN server Anda).
    - `release_tag`: opsional (misalnya `v1.1.0`) untuk menerbitkan artefak ke **Releases**.
 
 ### Pengaturan Mode & Alamat Server
@@ -222,7 +222,7 @@ Dokumentasi lanjutan tersedia di [docs/TAURI_DESKTOP_BUILD.md](docs/TAURI_DESKTO
 
 ## Konfigurasi Printer Master–Slave
 
-Pengaturan printer dilakukan melalui menu **Administrasi → Printer Hub** (role `SUPER_ADMIN` atau `OWNER`) tanpa penyuntingan file konfigurasi manual.
+Pengaturan printer dilakukan melalui menu **Administrasi → Printer Hub** (role `SUPER_ADMIN` atau `OWNER`) dan **tersinkron otomatis dua arah** dengan file terpusat **`config/d.conf`** di server (template: [d.conf.example](d.conf.example)), sehingga seluruh PC klien menggunakan konfigurasi printer yang sama.
 
 - **`MASTER` (1 printer per outlet):** printer utama kasir untuk struk pembayaran, pembuka laci kasir (`CASH`), sekaligus tujuan *failover*.
 - **`SLAVE` (satu atau lebih):** printer khusus station (`KITCHEN`, `BAR`, atau `CHECKER`) untuk tiket pesanan otomatis sesuai kategori menu.
@@ -241,6 +241,7 @@ Pengaturan printer dilakukan melalui menu **Administrasi → Printer Hub** (role
 - Port yang diizinkan: **`9100`**, **`9101`**, atau **`9102`**.
 - Alamat IP *loopback* (`127.0.0.1`), *unspecified*, *link-local*, dan *multicast* ditolak oleh validasi keamanan backend.
 - Gunakan **IP Statis / DHCP Reservation** pada router dan pastikan PC utama (`pos-backend.exe`) dapat menjangkau jaringan LAN printer tersebut.
+- Untuk menyalin konfigurasi printer lewat file di server, salin `d.conf.example` ke `config/d.conf` lalu klik **Sync d.conf** (atau klik **Lihat / Unduh d.conf** di **Printer Hub**).
 
 ---
 
@@ -282,7 +283,7 @@ npx playwright test
 
 | Suite Pengujian | Status |
 |---|---|
-| Unit test Rust backend (`cargo test --lib --locked`) | `58 / 58 Lulus` |
+| Unit test Rust backend (`cargo test --lib --locked`) | `59 / 59 Lulus` |
 | Unit & lifecycle test Tauri (`local_server.rs`) | `6 / 6 Lulus` |
 | Unit & komponen Frontend (Vitest + Testing Library) | `19 / 19 Lulus` |
 | Production build Frontend (`tsc && vite build`) | `Lulus` |
@@ -304,6 +305,7 @@ Reverside-POS/
 ├── scripts/                   # Skrip operasional, backup, dan monitoring
 ├── docs/                      # Dokumentasi arsitektur, keamanan, & panduan deployment
 ├── reverside.conf.example     # Template konfigurasi tunggal produksi
+├── d.conf.example             # Template konfigurasi printer terpusat (config/d.conf di server)
 ├── .env.staging.example       # Template environment staging
 ├── setup-prod.sh              # Otomasi deployment produksi (Linux/VPS)
 ├── Caddyfile                  # Reverse proxy HTTPS otomatis (produksi)
@@ -317,6 +319,8 @@ Reverside-POS/
 
 ## Dokumentasi Terkait
 
+- [Laporan Knowledge Graph & Impact Analysis](docs/REVERSIDE_POS_KNOWLEDGE_GRAPH_REPORT.md)
+- [Panduan Server Ubuntu + Client Installer Tauri](docs/Reverside-POS-Ubuntu-Server-Client.md)
 - [Laporan Audit Keamanan Mendalam](docs/DEEP_SECURITY_AUDIT_REPORT.md)
 - [Panduan Perbaikan Production](docs/PRODUCTION_FIX_PLAN.md)
 - [Laporan Kesiapan Production](docs/PRODUCTION_READINESS.md)

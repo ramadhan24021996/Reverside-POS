@@ -7,11 +7,11 @@ on:
         description: "Bundel pos-backend.exe + PostgreSQL 16 Portable (tanpa Docker/WSL)"
         required: true
         type: boolean
-        default: true
+        default: false
       api_base_url:
-        description: "Default Backend API Base URL (contoh: http://127.0.0.1:8080 atau http://100.100.10.95:8080)"
+        description: "Default Backend API Base URL (contoh: http://100.100.10.95:8080 atau https://pos.domain.com)"
         required: true
-        default: "http://127.0.0.1:8080"
+        default: "http://100.100.10.95:8080"
       release_tag:
         description: "Opsional: Tag GitHub Release (contoh: v1.0.0) untuk publish .exe/.msi + latest.json"
         required: false
@@ -169,7 +169,8 @@ jobs:
           $exeFile = Get-ChildItem -Path "frontend/src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($sigFile -and $exeFile) {
             $sig = (Get-Content -Raw $sigFile.FullName).Trim()
-            $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$($exeFile.Name)"
+            $assetName = $exeFile.Name -replace ' ', '.'
+            $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$assetName"
             $json = @{
               version = $version
               notes = "Reverside POS Desktop $tag"

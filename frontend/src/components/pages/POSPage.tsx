@@ -35,7 +35,7 @@ import type {
   ReceiptRecord,
 } from '../../types';
 
-export const POSPage: React.FC = () => {
+export const POSPage: React.FC<{ refreshSignal?: number }> = ({ refreshSignal = 0 }) => {
   const { hasPermission } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -99,7 +99,7 @@ export const POSPage: React.FC = () => {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, refreshSignal]);
 
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {

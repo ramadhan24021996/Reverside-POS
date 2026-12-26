@@ -1,0 +1,42 @@
+# Reverside POS — Central Printer Configuration (d.conf)
+# Simpan sebagai ./config/d.conf di Ubuntu Server agar seluruh PC client
+# memakai konfigurasi printer yang sama secara otomatis.
+
+[printer.kasir_master]
+name = Printer Kasir Utama
+role = MASTER
+station = CASHIER
+connection = LAN
+host = 192.168.1.50
+port = 9100
+paper_width = 80
+auto_cut = true
+cash_drawer = true
+fallback_to_master = true
+active = true
+
+[printer.dapur]
+name = Printer Dapur
+role = SLAVE
+station = KITCHEN
+connection = LAN
+host = 192.168.1.51
+port = 9100
+paper_width = 80
+auto_cut = true
+cash_drawer = false
+fallback_to_master = true
+active = true
+
+[printer.bar]
+name = Printer Bar
+role = SLAVE
+station = BAR
+connection = LAN
+host = 192.168.1.52
+port = 9100
+paper_width = 58
+auto_cut = true
+cash_drawer = false
+fallback_to_master = true
+active = true

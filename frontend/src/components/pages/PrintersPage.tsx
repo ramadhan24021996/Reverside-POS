@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Printer, Plus, Trash2, Play, RefreshCw, Pencil } from 'lucide-react';
+import { Printer, Plus, Trash2, Play, RefreshCw, Pencil, FileText, Download } from 'lucide-react';
 import { Badge, Button, Card, NumberInput, Select, Spinner, TextInput } from '../atoms';
 import { FormField, NotificationBanner } from '../molecules';
 import { apiFetch } from '../../lib/api';
@@ -69,6 +69,8 @@ export const PrintersPage: React.FC = () => {
     is_active: true,
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [dconfModal, setDconfModal] = useState<{ path: string; content: string } | null>(null);
+  const [syncingDconf, setSyncingDconf] = useState(false);
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__?.invoke);
 
   const handleScanSystemPrinters = async () => {
@@ -224,6 +226,33 @@ export const PrintersPage: React.FC = () => {
     }
   };
 
+  const handleOpenDconf = async () => {
+    try {
+      const res = await apiFetch<{ path: string; content: string }>('/printers/dconf');
+      setDconfModal(res);
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleSyncDconf = async () => {
+    setSyncingDconf(true);
+    try {
+      const res = await apiFetch<{ synced: number; path: string }>('/printers/sync-dconf', { method: 'POST' });
+      setNotice({
+        type: res.synced > 0 ? 'success' : 'info',
+        message: res.synced > 0
+          ? `${res.synced} printer berhasil disinkronkan dari ${res.path}.`
+          : `File ${res.path} belum ada atau kosong di server.`,
+      });
+      load();
+    } catch (e: any) {
+      setNotice({ type: 'error', message: e.message });
+    } finally {
+      setSyncingDconf(false);
+    }
+  };
+
   if (loading) return <Spinner label="Memuat konfigurasi printer..." />;
 
   return (
@@ -237,14 +266,55 @@ export const PrintersPage: React.FC = () => {
             <div>
               <h2 className="text-sm font-bold text-stone-900">Master–Slave Printer Hub</h2>
               <p className="text-xs text-stone-500">
-                Atur 1 printer <strong>MASTER</strong> (kasir &amp; failover) dan printer <strong>SLAVE</strong> (Dapur / Bar / Checker) tanpa edit file <code>d.conf</code>.
+                Atur 1 printer <strong>MASTER</strong> (kasir &amp; failover) dan printer <strong>SLAVE</strong> (Dapur / Bar / Checker). Tersinkron otomatis dengan file <code>d.conf</code> di server.
               </p>
             </div>
           </div>
-          <Button variant="secondary" size="sm" onClick={load}>
-            <RefreshCw className="w-4 h-4" /> Refresh
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {canManage && (
+              <>
+                <Button variant="secondary" size="sm" loading={syncingDconf} onClick={handleSyncDconf}>
+                  <RefreshCw className="w-4 h-4" /> Sync d.conf
+                </Button>
+                <Button variant="secondary" size="sm" onClick={handleOpenDconf}>
+                  <FileText className="w-4 h-4" /> Lihat d.conf
+                </Button>
+              </>
+            )}
+            <Button variant="secondary" size="sm" onClick={load}>
+              <RefreshCw className="w-4 h-4" /> Refresh
+            </Button>
+          </div>
         </div>
+
+        {dconfModal && (
+          <div className="mb-4 rounded-xl border border-stone-200 bg-stone-50 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-stone-800">
+                Konfigurasi Server: <code>{dconfModal.path}</code>
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const blob = new Blob([dconfModal.content], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'd.conf';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download className="w-3.5 h-3.5" /> Unduh d.conf
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setDconfModal(null)}>Tutup</Button>
+              </div>
+            </div>
+            <pre className="text-xs bg-stone-900 text-stone-100 rounded-lg p-3 overflow-x-auto max-h-60">{dconfModal.content}</pre>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

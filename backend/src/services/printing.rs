@@ -683,6 +683,353 @@ pub async fn dispatch_pending_lan_print_jobs(pool: &PgPool) -> Result<usize, sql
     Ok(count)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DconfPrinterEntry {
+    pub section: String,
+    pub name: String,
+    pub role: String,
+    pub station_code: String,
+    pub connection_type: String,
+    pub host: Option<String>,
+    pub port: i32,
+    pub paper_width: i32,
+    pub auto_cut: bool,
+    pub cash_drawer: bool,
+    pub fallback_to_master: bool,
+    pub is_active: bool,
+}
+
+fn parse_bool_val(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parse central `d.conf` INI-style printer definitions (`[printer.<id>]`).
+pub fn parse_dconf(content: &str) -> Result<Vec<DconfPrinterEntry>, String> {
+    let mut entries = Vec::new();
+    let mut current_section: Option<String> = None;
+    let mut kv: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+    let flush = |sec: Option<String>,
+                 map: &mut std::collections::HashMap<String, String>,
+                 out: &mut Vec<DconfPrinterEntry>|
+     -> Result<(), String> {
+        let Some(section) = sec else { return Ok(()); };
+        let name = map
+            .get("name")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= 80)
+            .ok_or_else(|| format!("[{section}] wajib memiliki 'name' (1-80 karakter)"))?;
+        let role = map
+            .get("role")
+            .map(|s| s.trim().to_uppercase())
+            .unwrap_or_else(|| "SLAVE".to_string());
+        if !matches!(role.as_str(), "MASTER" | "SLAVE") {
+            return Err(format!("[{section}] role harus MASTER atau SLAVE"));
+        }
+        let station_code = map
+            .get("station")
+            .or_else(|| map.get("station_code"))
+            .map(|s| s.trim().to_uppercase())
+            .unwrap_or_else(|| "CASHIER".to_string());
+        if !matches!(station_code.as_str(), "CASHIER" | "KITCHEN" | "BAR" | "CHECKER") {
+            return Err(format!("[{section}] station harus CASHIER, KITCHEN, BAR, atau CHECKER"));
+        }
+        let connection_type = map
+            .get("connection")
+            .or_else(|| map.get("connection_type"))
+            .map(|s| s.trim().to_uppercase())
+            .unwrap_or_else(|| "LAN".to_string());
+        if !matches!(connection_type.as_str(), "LAN" | "USB" | "BLUETOOTH" | "BROWSER") {
+            return Err(format!("[{section}] connection harus LAN, USB, BLUETOOTH, atau BROWSER"));
+        }
+        let host = map
+            .get("host")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let port = map
+            .get("port")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(9100);
+        if connection_type == "LAN" {
+            let h = host
+                .as_deref()
+                .ok_or_else(|| format!("[{section}] printer LAN wajib memiliki 'host' IP"))?;
+            validate_lan_printer_target(h, port).map_err(|e| format!("[{section}] {e}"))?;
+        } else if !(1..=65535).contains(&port) {
+            return Err(format!("[{section}] port harus antara 1 dan 65535"));
+        }
+        let paper_width = map
+            .get("paper_width")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(80);
+        if !matches!(paper_width, 58 | 80) {
+            return Err(format!("[{section}] paper_width harus 58 atau 80"));
+        }
+        let auto_cut = map.get("auto_cut").and_then(|s| parse_bool_val(s)).unwrap_or(true);
+        let cash_drawer = map.get("cash_drawer").and_then(|s| parse_bool_val(s)).unwrap_or(false);
+        let fallback_to_master = map
+            .get("fallback_to_master")
+            .and_then(|s| parse_bool_val(s))
+            .unwrap_or(true);
+        let is_active = map
+            .get("active")
+            .or_else(|| map.get("is_active"))
+            .and_then(|s| parse_bool_val(s))
+            .unwrap_or(true);
+
+        out.push(DconfPrinterEntry {
+            section,
+            name,
+            role,
+            station_code,
+            connection_type,
+            host,
+            port,
+            paper_width,
+            auto_cut,
+            cash_drawer,
+            fallback_to_master,
+            is_active,
+        });
+        map.clear();
+        Ok(())
+    };
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            flush(current_section.take(), &mut kv, &mut entries)?;
+            let sec = line[1..line.len() - 1].trim().to_string();
+            if !sec.starts_with("printer.") || sec.len() <= "printer.".len() {
+                return Err(format!("Baris {}: section harus berformat [printer.<nama>]", idx + 1));
+            }
+            current_section = Some(sec);
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("Baris {}: format harus key = value", idx + 1));
+        };
+        if current_section.is_none() {
+            return Err(format!("Baris {}: key berada di luar section [printer.*]", idx + 1));
+        }
+        kv.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+    }
+    flush(current_section, &mut kv, &mut entries)?;
+
+    let active_masters = entries
+        .iter()
+        .filter(|e| e.role == "MASTER" && e.is_active)
+        .count();
+    if active_masters > 1 {
+        return Err("d.conf hanya boleh memiliki maksimal 1 printer MASTER aktif".to_string());
+    }
+    Ok(entries)
+}
+
+/// Render outlet printers into `d.conf` INI format.
+pub fn render_dconf(entries: &[DconfPrinterEntry]) -> String {
+    let mut out = String::from(
+        "# Reverside POS — Central Printer Configuration (d.conf)\n\
+         # Disimpan di server agar semua PC client memakai konfigurasi printer yang sama.\n\n",
+    );
+    for (i, e) in entries.iter().enumerate() {
+        let slug: String = e
+            .section
+            .trim_start_matches("printer.")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+        let sec = if slug.is_empty() { format!("printer_{}", i + 1) } else { slug };
+        out.push_str(&format!("[printer.{sec}]\n"));
+        out.push_str(&format!("name = {}\n", e.name));
+        out.push_str(&format!("role = {}\n", e.role));
+        out.push_str(&format!("station = {}\n", e.station_code));
+        out.push_str(&format!("connection = {}\n", e.connection_type));
+        if let Some(ref h) = e.host {
+            out.push_str(&format!("host = {h}\n"));
+        }
+        out.push_str(&format!("port = {}\n", e.port));
+        out.push_str(&format!("paper_width = {}\n", e.paper_width));
+        out.push_str(&format!("auto_cut = {}\n", e.auto_cut));
+        out.push_str(&format!("cash_drawer = {}\n", e.cash_drawer));
+        out.push_str(&format!("fallback_to_master = {}\n", e.fallback_to_master));
+        out.push_str(&format!("active = {}\n\n", e.is_active));
+    }
+    out
+}
+
+/// Sync printers from server `d.conf` file into PostgreSQL `printers` table for `outlet_id`.
+pub async fn sync_dconf_to_db(pool: &PgPool, path: &str, outlet_id: Uuid) -> Result<usize, String> {
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return Ok(0);
+    }
+    let content = std::fs::read_to_string(p)
+        .map_err(|e| format!("Gagal membaca d.conf ({path}): {e}"))?;
+    let entries = parse_dconf(&content)?;
+    if entries.is_empty() {
+        return Ok(0);
+    }
+
+    let mut tx = pool.begin().await.map_err(|e| format!("DB begin error: {e}"))?;
+    let mut synced = 0usize;
+    for entry in &entries {
+        let existing_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM printers WHERE outlet_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1",
+        )
+        .bind(outlet_id)
+        .bind(&entry.name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("DB query error: {e}"))?;
+
+        if let Some(id) = existing_id {
+            if entry.role == "MASTER" && entry.is_active {
+                let conflict: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM printers WHERE outlet_id = $1 AND role = 'MASTER' AND is_active = TRUE AND id <> $2 LIMIT 1",
+                )
+                .bind(outlet_id)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| format!("DB query error: {e}"))?;
+                if conflict.is_some() {
+                    sqlx::query("UPDATE printers SET is_active = FALSE, updated_at = NOW() WHERE outlet_id = $1 AND role = 'MASTER' AND id <> $2")
+                        .bind(outlet_id)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| format!("DB update error: {e}"))?;
+                }
+            }
+            sqlx::query(
+                r#"
+                UPDATE printers
+                SET name = $2, role = $3, station_code = $4, connection_type = $5,
+                    host = $6, port = $7, paper_width = $8, auto_cut = $9,
+                    cash_drawer = $10, fallback_to_master = $11, is_active = $12,
+                    updated_at = NOW()
+                WHERE id = $1
+                "#,
+            )
+            .bind(id)
+            .bind(&entry.name)
+            .bind(&entry.role)
+            .bind(&entry.station_code)
+            .bind(&entry.connection_type)
+            .bind(&entry.host)
+            .bind(entry.port)
+            .bind(entry.paper_width)
+            .bind(entry.auto_cut)
+            .bind(entry.cash_drawer)
+            .bind(entry.fallback_to_master)
+            .bind(entry.is_active)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("DB update error: {e}"))?;
+        } else {
+            if entry.role == "MASTER" && entry.is_active {
+                sqlx::query("UPDATE printers SET is_active = FALSE, updated_at = NOW() WHERE outlet_id = $1 AND role = 'MASTER'")
+                    .bind(outlet_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("DB update error: {e}"))?;
+            }
+            sqlx::query(
+                r#"
+                INSERT INTO printers (
+                    outlet_id, name, role, station_code, connection_type,
+                    host, port, paper_width, auto_cut, cash_drawer,
+                    fallback_to_master, is_active
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                "#,
+            )
+            .bind(outlet_id)
+            .bind(&entry.name)
+            .bind(&entry.role)
+            .bind(&entry.station_code)
+            .bind(&entry.connection_type)
+            .bind(&entry.host)
+            .bind(entry.port)
+            .bind(entry.paper_width)
+            .bind(entry.auto_cut)
+            .bind(entry.cash_drawer)
+            .bind(entry.fallback_to_master)
+            .bind(entry.is_active)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("DB insert error: {e}"))?;
+        }
+        synced += 1;
+    }
+
+    tx.commit().await.map_err(|e| format!("DB commit error: {e}"))?;
+    Ok(synced)
+}
+
+/// Export outlet printers from PostgreSQL into `d.conf` text and best-effort persist to `path` on server.
+pub async fn export_db_to_dconf(pool: &PgPool, path: &str, outlet_id: Uuid) -> Result<String, String> {
+    let rows = sqlx::query(
+        r#"
+        SELECT name, role, station_code, connection_type, host, port,
+               paper_width, auto_cut, cash_drawer, fallback_to_master, is_active
+        FROM printers
+        WHERE outlet_id = $1
+        ORDER BY CASE WHEN role = 'MASTER' THEN 0 ELSE 1 END, station_code, name
+        "#,
+    )
+    .bind(outlet_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("Gagal membaca daftar printer: {e}"))?;
+
+    let entries: Vec<DconfPrinterEntry> = rows
+        .into_iter()
+        .map(|r| {
+            let name: String = r.get("name");
+            let section = format!(
+                "printer.{}",
+                name.chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                    .collect::<String>()
+            );
+            DconfPrinterEntry {
+                section,
+                name,
+                role: r.get("role"),
+                station_code: r.get("station_code"),
+                connection_type: r.get("connection_type"),
+                host: r.get("host"),
+                port: r.get("port"),
+                paper_width: r.get("paper_width"),
+                auto_cut: r.get("auto_cut"),
+                cash_drawer: r.get("cash_drawer"),
+                fallback_to_master: r.get("fallback_to_master"),
+                is_active: r.get("is_active"),
+            }
+        })
+        .collect();
+
+    let rendered = render_dconf(&entries);
+    let p = std::path::Path::new(path);
+    if let Some(parent) = p.parent() {
+        if parent.exists() {
+            if let Err(e) = std::fs::write(p, &rendered) {
+                tracing::warn!(path = %path, error = %e, "Tidak dapat menulis d.conf ke disk server");
+            }
+        }
+    }
+    Ok(rendered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,5 +1140,48 @@ mod tests {
         });
         let bytes = build_receipt_escpos(80, &payload, true, true);
         assert!(!bytes.windows(5).any(|w| w == [0x1B, 0x70, 0x00, 0x19, 0xFA]));
+    }
+
+    #[test]
+    fn test_parse_and_render_dconf_roundtrip() {
+        let sample = r#"
+# Komentar d.conf
+[printer.kasir_master]
+name = Printer Kasir Utama
+role = MASTER
+station = CASHIER
+connection = LAN
+host = 192.168.1.50
+port = 9100
+paper_width = 80
+auto_cut = true
+cash_drawer = true
+fallback_to_master = true
+active = true
+
+[printer.dapur]
+name = Printer Dapur
+role = SLAVE
+station = KITCHEN
+connection = LAN
+host = 192.168.1.51
+port = 9100
+paper_width = 58
+auto_cut = true
+cash_drawer = false
+fallback_to_master = true
+active = true
+"#;
+        let entries = parse_dconf(sample).expect("valid d.conf");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].role, "MASTER");
+        assert_eq!(entries[1].station_code, "KITCHEN");
+        let rendered = render_dconf(&entries);
+        let reparsed = parse_dconf(&rendered).expect("roundtrip parse");
+        assert_eq!(reparsed.len(), 2);
+
+        // Reject SSRF target inside d.conf
+        let bad = sample.replace("192.168.1.50", "127.0.0.1");
+        assert!(parse_dconf(&bad).is_err());
     }
 }

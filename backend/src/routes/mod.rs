@@ -48,7 +48,11 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "service": "pos-backend" }))
+    Json(json!({
+        "status": "ok",
+        "service": "pos-backend",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
 }
 
 async fn ready(State(state): State<AppState>) -> (StatusCode, Json<Value>) {

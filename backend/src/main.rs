@@ -1,4 +1,9 @@
-use axum::http::{header, HeaderValue, Method};
+use axum::{
+    extract::{ConnectInfo, Request},
+    http::{header, HeaderValue, Method},
+    middleware::Next,
+    response::Response,
+};
 use pos_backend::{
     config::Config,
     db,
@@ -81,6 +86,20 @@ async fn main() {
             .expect("Gagal melakukan dev seed users");
     }
 
+    if let Ok(default_outlet) = uuid::Uuid::parse_str(pos_backend::auth::DEFAULT_OUTLET_ID) {
+        match pos_backend::services::printing::sync_dconf_to_db(
+            &pool,
+            &config.printer_dconf_path,
+            default_outlet,
+        )
+        .await
+        {
+            Ok(n) if n > 0 => tracing::info!(count = n, path = %config.printer_dconf_path, "Sinkronisasi printer dari d.conf selesai"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(path = %config.printer_dconf_path, error = %e, "Lewati sinkronisasi d.conf"),
+        }
+    }
+
     let origins: Vec<HeaderValue> = config
         .cors_allowed_origins
         .iter()
@@ -152,6 +171,27 @@ async fn main() {
         .await;
     });
 
+    // P9: Separate LAN print dispatcher so offline printers never slow down SSE/outbox events
+    let print_pool = pool.clone();
+    let print_interval = Duration::from_millis(config.outbox_poll_interval_ms.max(250));
+    let mut print_shutdown_rx = shutdown_rx.clone();
+    let print_handle = tokio::spawn(async move {
+        loop {
+            if let Err(e) = pos_backend::services::printing::dispatch_pending_lan_print_jobs(&print_pool).await {
+                tracing::warn!(error = %e, "LAN print job dispatcher error");
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(print_interval) => {}
+                _ = print_shutdown_rx.changed() => {
+                    if *print_shutdown_rx.borrow() {
+                        tracing::info!("LAN print dispatcher shutting down gracefully");
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     let integration_metrics = Arc::new(IntegrationMetrics::default());
 
     // Isolated GOWA WhatsApp notification + webhook inbox worker (managed JoinHandle — H-06)
@@ -183,6 +223,7 @@ async fn main() {
     };
 
     let app = routes::build_router(state)
+        .layer(axum::middleware::from_fn(set_client_ip))
         .layer(cors)
         .layer(TraceLayer::new_for_http());
 
@@ -191,7 +232,7 @@ async fn main() {
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind port");
     let shutdown_tx_sig = shutdown_tx.clone();
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             tracing::info!("Menerima sinyal shutdown (SIGINT/SIGTERM), menghentikan server dan worker...");
@@ -210,6 +251,11 @@ async fn main() {
         Ok(Err(e)) => tracing::error!(error = %e, "Outbox dispatcher panic saat shutdown"),
         Err(_) => tracing::warn!("Timeout menunggu outbox dispatcher berhenti"),
     }
+    match tokio::time::timeout(drain_timeout, print_handle).await {
+        Ok(Ok(())) => tracing::info!("LAN print dispatcher berhenti dengan bersih"),
+        Ok(Err(e)) => tracing::error!(error = %e, "LAN print dispatcher panic saat shutdown"),
+        Err(_) => tracing::warn!("Timeout menunggu LAN print dispatcher berhenti"),
+    }
     if let Some(handle) = notif_handle {
         match tokio::time::timeout(drain_timeout, handle).await {
             Ok(Ok(())) => tracing::info!("Notification & inbox worker berhenti dengan bersih"),
@@ -218,6 +264,18 @@ async fn main() {
         }
     }
     tracing::info!("POS Backend shutdown selesai");
+}
+
+async fn set_client_ip(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    req.headers_mut().remove("x-forwarded-for");
+    if let Ok(ip) = HeaderValue::from_str(&peer.ip().to_string()) {
+        req.headers_mut().insert("x-real-ip", ip);
+    }
+    next.run(req).await
 }
 
 async fn shutdown_signal() {

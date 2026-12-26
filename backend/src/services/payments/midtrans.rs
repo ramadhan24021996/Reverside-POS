@@ -554,6 +554,7 @@ mod tests {
             smtp_password: String::new(),
             smtp_from_email: String::new(),
             smtp_from_name: "Reverside POS".to_string(),
+            printer_dconf_path: "/app/config/d.conf".to_string(),
         };
         let p = MidtransProvider::from_config(&cfg);
         let body = r#"{"order_id":"O1","status_code":"200","gross_amount":"25000.00","transaction_status":"settlement","signature_key":"bad"}"#;

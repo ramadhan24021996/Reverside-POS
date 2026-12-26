@@ -76,7 +76,7 @@ const AuthenticatedApp: React.FC = () => {
   const renderPage = () => {
     switch (active) {
       case 'dashboard': return <DashboardPage refreshSignal={refreshSignal} onNavigate={setActive} />;
-      case 'pos': return <POSPage />;
+      case 'pos': return <POSPage refreshSignal={refreshSignal} />;
       case 'orders': return <OrdersPage refreshSignal={refreshSignal} />;
       case 'tables': return <TablesPage refreshSignal={refreshSignal} />;
       case 'kitchen': return <StationDisplayPage station="KITCHEN" refreshSignal={refreshSignal} />;

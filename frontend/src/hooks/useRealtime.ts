@@ -41,6 +41,12 @@ export function useRealtime(onEvent: (msg: RealtimeMsg) => void) {
         });
         es.onopen = () => {
           setConnected(true);
+          handlerRef.current({
+            id: 'resync',
+            event_type: 'RESYNC',
+            payload: null,
+            timestamp: new Date().toISOString(),
+          });
         };
         es.addEventListener('pos', (ev: MessageEvent) => {
           try {

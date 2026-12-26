@@ -95,7 +95,11 @@ async fn event_stream(
             let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
             Some(Ok(Event::default().id(ev.id.to_string()).event("pos").data(data)))
         }
-        Err(_) => None,
+        Err(_) => Some(Ok(
+            Event::default()
+                .event("pos")
+                .data(r#"{"id":"resync","event_type":"RESYNC","payload":null,"timestamp":""}"#),
+        )),
     });
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
